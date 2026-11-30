@@ -8,7 +8,9 @@ import { useFloatingCart } from '@/context/CartContext';
 import { toProductView, FlattenedProductView } from '@/lib/productView';
 import { PLACEHOLDER_IMAGE } from '@/lib/api';
 import { getProductUrl } from '@/utils/urlHelper';
+import { recordRecentlyViewed } from '@/lib/recentlyViewed';
 import CloseButtonIconLG from '@/components/Icons/CloseButtonIconLG';
+import ZoomableProductImage from '@/components/Product/ZoomableProductImage';
 import FacebookIconMD from '@/components/Icons/FacebookIconMD';
 import WhatsappIconMD from '@/components/Icons/WhatsappIconMD';
 import TelegramIconMD from '@/components/Icons/TelegramIconMD';
@@ -37,6 +39,9 @@ const QuickView: React.FC<QuickViewProps> = ({ product, onClose }) => {
     useEffect(() => {
         setQuantity(1);
         setActiveImage(0);
+        if (view) {
+            recordRecentlyViewed(view);
+        }
     }, [product?.id]);
 
     if (!view) return null;
@@ -111,47 +116,26 @@ const QuickView: React.FC<QuickViewProps> = ({ product, onClose }) => {
                 </div>
                 <div className="px-3 py-3 xl:py-5 bg-white rounded-b-xl">
                     <div className="lg:max-h-[80vh] 3xl:max-h-full overflow-y-auto 2xl:max-w-[1300px]">
-                        <div className="text-dark border-light-ash relative grid grid-cols-12 gap-5 border-b pb-4 lg:gap-8 lg:border-none lg:pb-0 xl:gap-12">
-                            <div className="col-span-full my-auto py-5 md:col-span-6 md:py-0 lg:col-span-5">
-                                <div className="relative">
-                                    <img
-                                        alt={view.name}
-                                        width="540"
-                                        height="540"
-                                        decoding="async"
-                                        className="border-light-white mx-auto rounded-md border md:mx-0 aspect-square object-cover"
-                                        src={currentImage}
-                                        onError={(e: React.SyntheticEvent<HTMLImageElement, Event>) => {
-                                            e.currentTarget.src = PLACEHOLDER_IMAGE;
-                                        }}
-                                        style={{ color: 'transparent' }}
-                                    />
-                                </div>
-                                {gallery.length > 1 && (
-                                    <div className="flex flex-wrap gap-2 mt-3 justify-center md:justify-start">
-                                        {gallery.map((img, idx) => (
-                                            <button
-                                                key={idx}
-                                                type="button"
-                                                aria-label={`View image ${idx + 1}`}
-                                                onClick={() => setActiveImage(idx)}
-                                                className={`w-16 h-16 rounded border-2 overflow-hidden transition-all ${
-                                                    activeImage === idx ? 'border-primary shadow-sm' : 'border-light-white opacity-70 hover:opacity-100'
-                                                }`}
-                                            >
-                                                <img
-                                                    src={img}
-                                                    alt=""
-                                                    className="w-full h-full object-cover"
-                                                    onError={(e: React.SyntheticEvent<HTMLImageElement, Event>) => { e.currentTarget.src = PLACEHOLDER_IMAGE; }}
-                                                />
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
+                        <div
+                            className="text-dark border-light-ash relative grid grid-cols-12 gap-5 border-b pb-4 lg:gap-8 lg:border-none lg:pb-0 xl:gap-12"
+                            style={{ rowGap: '12px' }}
+                        >
+                            <div className="pdp-gallery-main col-span-full py-5 md:col-span-6 md:py-0 lg:col-span-5">
+                                <ZoomableProductImage
+                                    src={currentImage}
+                                    alt={view.name}
+                                    gallery={gallery}
+                                    activeIndex={Math.min(activeImage, gallery.length - 1)}
+                                    onSelectIndex={setActiveImage}
+                                    containerClassName="border-light-white mx-auto rounded-md border md:mx-0 bg-white"
+                                    imgClassName="w-full aspect-square object-cover rounded-md"
+                                />
                             </div>
 
-                            <div className="relative col-span-full md:col-span-6 lg:col-span-7">
+                            <div
+                                className="pdp-details-col relative col-span-full md:col-span-6 lg:col-span-7"
+                                style={{ display: 'flex', flexDirection: 'column' }}
+                            >
                                 <div>
                                     <h1 className="text-dark text-lg leading-[21px] font-medium md:text-xl md:leading-6 xl:text-[26px] xl:leading-[30px]">
                                         {view.name}
@@ -243,62 +227,106 @@ const QuickView: React.FC<QuickViewProps> = ({ product, onClose }) => {
                                     </p>
                                 )}
 
-                                <div className="mt-5 flex flex-wrap gap-3">
-                                    <div className="border-primary text-primary flex h-[44px] w-[140px] items-center justify-between rounded border-2 px-2">
-                                        <button
-                                            type="button"
-                                            aria-label="decrease quantity"
-                                            className="p-3 flex items-center justify-center disabled:text-light-ash"
-                                            disabled={quantity <= 1}
-                                            onClick={() => handleQuantityChange('decrease')}
-                                        >
-                                            <svg width="11" height="4" viewBox="0 0 11 4" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                                                <path d="M10.958 0.456468V3.99647H0.367982V0.456468H10.958Z" />
-                                            </svg>
-                                        </button>
-                                        <p className="text-lg font-semibold mx-2">{quantity}</p>
-                                        <button
-                                            type="button"
-                                            aria-label="increase quantity"
-                                            className="p-3 flex items-center justify-center"
-                                            onClick={() => handleQuantityChange('increase')}
-                                        >
-                                            <svg width="13" height="13" viewBox="0 0 13 13" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                                                <path d="M8.00675 0.256467V12.6645H5.29475V0.256467H8.00675ZM12.5907 5.20047V7.69647H0.686747V5.20047H12.5907Z" />
-                                            </svg>
-                                        </button>
-                                    </div>
-
+                                <div className="mt-4">
                                     <button
                                         type="button"
-                                        disabled={!buyable}
-                                        onClick={handleAddToCart}
-                                        className="bg-primary hover:bg-dark-primary text-white px-6 py-2 rounded-md font-semibold disabled:bg-light-ash disabled:cursor-not-allowed"
+                                        onClick={() => {
+                                            onClose();
+                                            router.push(`/product/${view.id}/${view.slug}`);
+                                        }}
+                                        className="inline-flex items-center gap-2 rounded-md border border-primary px-4 py-2 text-sm font-semibold text-primary hover:bg-primary hover:text-white transition-colors cursor-pointer"
                                     >
-                                        Add to Cart
-                                    </button>
-
-                                    <button
-                                        type="button"
-                                        disabled={!buyable}
-                                        onClick={handleBuyNow}
-                                        className="bg-dark hover:bg-dark-primary text-white px-6 py-2 rounded-md font-semibold disabled:bg-light-ash disabled:cursor-not-allowed"
-                                    >
-                                        Buy Now
+                                        <span>View full details</span>
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M5 12h14" />
+                                            <path d="m12 5 7 7-7 7" />
+                                        </svg>
                                     </button>
                                 </div>
 
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        onClose();
-                                        router.push(`/product/${view.id}/${view.slug}`);
-                                    }}
-                                    className="mt-4 text-primary font-semibold hover:underline"
-                                >
-                                    View full details
-                                </button>
+                                <div style={{ marginTop: 'auto', paddingTop: '16px' }}>
+                                    {/* Quantity Stepper */}
+                                    <div className="flex items-center gap-3 text-base">
+                                        <h3 className="font-medium text-dark">Quantity :</h3>
+                                        <div
+                                            style={{ height: '40px', width: '130px' }}
+                                            className="border-primary text-primary flex h-10 w-32 items-center justify-around rounded border-2"
+                                        >
+                                            <button
+                                                type="button"
+                                                aria-label="decrease quantity"
+                                                className="disabled:text-light-ash p-2 font-semibold hover:opacity-80 transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                                                disabled={quantity <= 1}
+                                                onClick={() => handleQuantityChange('decrease')}
+                                            >
+                                                <svg width="11" height="4" viewBox="0 0 11 4" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+                                                    <path d="M10.958 0.456468V3.99647H0.367982V0.456468H10.958Z" />
+                                                </svg>
+                                            </button>
+                                            <p className="text-base font-semibold text-dark select-none">{quantity}</p>
+                                            <button
+                                                type="button"
+                                                aria-label="increase quantity"
+                                                className="disabled:text-light-ash p-2 font-semibold hover:opacity-80 transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                                                onClick={() => handleQuantityChange('increase')}
+                                            >
+                                                <svg width="13" height="13" viewBox="0 0 13 13" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+                                                    <path d="M8.00675 0.256467V12.6645H5.29475V0.256467H8.00675ZM12.5907 5.20047V7.69647H0.686747V5.20047H12.5907Z" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {/* Stretched Action Buttons */}
+                                    <div className="grid grid-cols-2 gap-4 pt-4 text-base font-bold sm:text-lg">
+                                        <button
+                                            type="button"
+                                            disabled={!buyable}
+                                            onClick={handleAddToCart}
+                                            className="bg-dark-ash hover:bg-gray disabled:bg-dark-ash/40 rounded-md p-2.5 text-white transition-colors uppercase tracking-wider text-sm font-semibold cursor-pointer disabled:cursor-not-allowed"
+                                        >
+                                            ADD TO CART
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            disabled={!buyable}
+                                            onClick={handleBuyNow}
+                                            className="bg-primary hover:bg-dark-primary disabled:bg-primary/40 rounded-md p-2.5 text-white uppercase transition-colors tracking-wider text-sm font-semibold cursor-pointer disabled:cursor-not-allowed"
+                                        >
+                                            BUY NOW
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
+
+                            {gallery.length > 1 && (
+                                <div className="pdp-gallery-thumbs col-span-full md:col-span-6 lg:col-span-5">
+                                    <div className="flex flex-wrap gap-2 justify-center md:justify-start">
+                                        {gallery.map((img, idx) => (
+                                            <button
+                                                key={idx}
+                                                type="button"
+                                                aria-label={`View image ${idx + 1}`}
+                                                onClick={() => setActiveImage(idx)}
+                                                className={`w-16 h-16 rounded border border-light-white overflow-hidden transition-all bg-white cursor-pointer ${
+                                                    activeImage === idx ? 'shadow-sm opacity-100' : 'opacity-70 hover:opacity-100'
+                                                }`}
+                                                style={{
+                                                    borderBottom: activeImage === idx ? '2px solid var(--color-primary, #1F5DA0)' : undefined,
+                                                }}
+                                            >
+                                                <img
+                                                    src={img}
+                                                    alt=""
+                                                    className="w-full h-full object-cover"
+                                                    onError={(e: React.SyntheticEvent<HTMLImageElement, Event>) => { e.currentTarget.src = PLACEHOLDER_IMAGE; }}
+                                                />
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     </div>
                 </div>

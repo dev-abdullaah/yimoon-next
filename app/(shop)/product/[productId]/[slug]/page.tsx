@@ -9,22 +9,18 @@ import { useQuery } from '@tanstack/react-query';
 import { useFloatingCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
 import { catalogApi, recommendationApi, reviewApi, wishlistApi, PLACEHOLDER_IMAGE } from '@/lib/api';
-import { toProductView, selectableVariants, variantOptionAxes, VariantView } from '@/lib/productView';
+import { toProductView, selectableVariants, variantOptionAxes, VariantView, FlattenedProductView } from '@/lib/productView';
+import { getRecentlyViewed, recordRecentlyViewed } from '@/lib/recentlyViewed';
 import { getProductRelativeUrl, getCategoryRelativeUrl } from '@/utils/urlHelper';
 import { ProductCard } from '@/components/Home/Products/ProductRow';
 import QuickView from '@/components/QuickView';
+import ZoomableProductImage from '@/components/Product/ZoomableProductImage';
 import useQuickView from '@/hooks/useQuickView';
 import FacebookIconMD from '@/components/Icons/FacebookIconMD';
 import WhatsappIconMD from '@/components/Icons/WhatsappIconMD';
 import TelegramIconMD from '@/components/Icons/TelegramIconMD';
 import WishListIconLG from '@/components/Icons/WishListIconLG';
 import RightArrowIconLG from '@/components/Icons/RightArrowIconLG';
-import ShippedIconMD from '@/components/Icons/ShippedIconMD';
-import AddressIconMD from '@/components/Icons/AddressIconMD';
-import TakaIconSM from '@/components/Icons/TakaIconSM';
-import ReturnMoneyIconMD from '@/components/Icons/ReturnMoneyIconMD';
-import ShieldIconMD from '@/components/Icons/ShieldIconMD';
-import RedPhoneCallIconMD from '@/components/Icons/RedPhoneCallIconMD';
 
 /** Star row for a 0–5 rating. */
 interface RatingStarsProps {
@@ -91,6 +87,7 @@ const Product = () => {
     const [activeTab, setActiveTab] = useState<string>('description');
     const [isAdding, setIsAdding] = useState<boolean>(false);
     const [inWishlist, setInWishlist] = useState<boolean>(false);
+    const [recentlyViewed, setRecentlyViewed] = useState<FlattenedProductView[]>([]);
 
     const {
         selectedProduct,
@@ -108,9 +105,12 @@ const Product = () => {
 
     const product = useMemo(() => toProductView(data?.data ?? data), [data]);
 
-    // Keep canonical URL synchronized
+    // Keep canonical URL synchronized & track recently viewed products
     useEffect(() => {
         if (!product) return;
+
+        setRecentlyViewed(getRecentlyViewed(product.id));
+        recordRecentlyViewed(product);
 
         if (String(product.id) !== String(productId) || product.slug !== slug) {
             router.replace(getProductRelativeUrl(product));
@@ -332,6 +332,29 @@ const Product = () => {
         ? ((product.brand as any).name || 'King Queen')
         : (product.brand || 'King Queen');
 
+    const sidebarProduct = recentlyViewed[0] ?? related[0] ?? null;
+    const isShowingRecentlyViewed = Boolean(recentlyViewed[0]);
+
+    const renderProductCard = (entry: any) => (
+        <ProductCard
+            key={entry.id}
+            product={entry}
+            quantity={cartItems.find((line) => line.variantId === entry.defaultVariantId)?.quantity ?? 0}
+            onAdd={() => {
+                addToCart(entry.defaultVariantId, 1, entry.name);
+            }}
+            onIncrease={() => {
+                const line = cartItems.find((item) => item.variantId === entry.defaultVariantId);
+                if (line) increaseQty(line.id);
+            }}
+            onDecrease={() => {
+                const line = cartItems.find((item) => item.variantId === entry.defaultVariantId);
+                if (line) decreaseQty(line.id);
+            }}
+            onQuickView={handleQuickViewOpen}
+        />
+    );
+
     return (
         <main className="container mx-auto px-5 md:px-7 lg:px-12 py-5 md:py-8">
             {/* Breadcrumb Navigation */}
@@ -357,51 +380,29 @@ const Product = () => {
 
             <section className="mb-8 grid grid-cols-4 gap-8 xl:gap-12 2xl:grid-cols-5">
                 {/* Main Product Column (Col 1-4) */}
-                <div className="col-span-4 space-y-10">
-                    <div className="text-dark border-light-ash relative grid grid-cols-12 gap-6 border-b pb-8 lg:gap-8 lg:border-none lg:pb-0 xl:gap-12">
+                <div className="col-span-4">
+                    <div
+                        className="text-dark border-light-ash relative grid grid-cols-12 gap-6 border-b lg:gap-8 lg:border-none xl:gap-12"
+                        style={{ rowGap: '12px', paddingBottom: '16px' }}
+                    >
                         {/* Gallery Section (5 Columns) */}
-                        <div className="col-span-full my-auto py-2 md:col-span-6 md:py-0 lg:col-span-5">
-                            <div className="space-y-3">
-                                <div className="relative overflow-hidden rounded-md border border-light-white bg-white">
-                                    <img
-                                        src={gallery[Math.min(activeImage, gallery.length - 1)]}
-                                        alt={product.name}
-                                        width="540"
-                                        height="540"
-                                        className="aspect-square w-full object-cover rounded-md"
-                                        onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
-                                    />
-                                </div>
-                                {gallery.length > 1 && (
-                                    <div className="flex flex-wrap gap-2.5 pt-1">
-                                        {gallery.map((image, index) => (
-                                            <button
-                                                key={image + index}
-                                                type="button"
-                                                aria-label={`Show image ${index + 1}`}
-                                                aria-current={index === activeImage}
-                                                onClick={() => setActiveImage(index)}
-                                                className={`w-16 h-16 sm:w-20 sm:h-20 overflow-hidden rounded-md border-2 transition-all ${
-                                                    index === activeImage ? 'border-primary shadow-sm' : 'border-light-white opacity-70 hover:opacity-100'
-                                                }`}
-                                            >
-                                                <img
-                                                    src={image}
-                                                    alt=""
-                                                    width="80"
-                                                    height="80"
-                                                    className="h-full w-full object-cover"
-                                                    onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
-                                                />
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
+                        <div className="pdp-gallery-main col-span-full py-2 md:col-span-6 md:py-0 lg:col-span-5">
+                            <ZoomableProductImage
+                                src={gallery[Math.min(activeImage, gallery.length - 1)]}
+                                alt={product.name}
+                                gallery={gallery}
+                                activeIndex={Math.min(activeImage, gallery.length - 1)}
+                                onSelectIndex={setActiveImage}
+                                containerClassName="rounded-md border border-light-white bg-white"
+                                imgClassName="aspect-square w-full object-cover rounded-md"
+                            />
                         </div>
 
                         {/* Product Details Section (7 Columns) */}
-                        <div className="relative col-span-full md:col-span-6 lg:col-span-7">
+                        <div
+                            className="pdp-details-col relative col-span-full md:col-span-6 lg:col-span-7"
+                            style={{ display: 'flex', flexDirection: 'column' }}
+                        >
                             <div>
                                 <h1 className="text-dark text-xl leading-snug font-medium md:text-2xl xl:text-[28px] xl:leading-[34px]">
                                     {product.name}
@@ -430,7 +431,7 @@ const Product = () => {
                             </div>
 
                             {/* Price Block */}
-                            <div className="pt-3 border-t border-light-ash mt-3 sm:flex items-center lg:items-start justify-between">
+                            <div className="pt-3 border-t mt-3 sm:flex items-center lg:items-start justify-between" style={{ borderColor: '#e5e7eb' }}>
                                 <ul className="border-l-[6px] border-success px-3 flex items-center gap-4">
                                     <li>
                                         <p className="flex items-center font-semibold text-dark text-3xl xl:text-4xl">
@@ -517,6 +518,64 @@ const Product = () => {
                                                     );
                                                 }
 
+                                                if (isColor) {
+                                                    const matchingVariant = variants.find((v) => {
+                                                        const vVal = getVariantAttributeValue(v, axis.name);
+                                                        return vVal !== null && vVal.toLowerCase() === String(option.label).toLowerCase();
+                                                    });
+                                                    const optionIdx = axis.values.findIndex(
+                                                        (v) => String(v.label).toLowerCase() === String(option.label).toLowerCase()
+                                                    );
+                                                    const colorImg =
+                                                        matchingVariant?.image ||
+                                                        (gallery.length > 1 && optionIdx >= 0 && optionIdx < gallery.length
+                                                            ? gallery[optionIdx]
+                                                            : product.image);
+                                                    const isClickable = axis.values.length > 1 && available;
+
+                                                    if (colorImg) {
+                                                        const handleColorClick = () => {
+                                                            if (!isClickable) return;
+                                                            handleSelect(axis.name, option.label);
+                                                            const galleryIdx = gallery.findIndex((g) => g === colorImg);
+                                                            if (galleryIdx >= 0) {
+                                                                setActiveImage(galleryIdx);
+                                                            } else if (optionIdx >= 0 && optionIdx < gallery.length) {
+                                                                setActiveImage(optionIdx);
+                                                            }
+                                                        };
+
+                                                        return (
+                                                            <button
+                                                                key={String(option.label)}
+                                                                type="button"
+                                                                disabled={!available}
+                                                                onClick={handleColorClick}
+                                                                aria-label={`select-color-${option.label}`}
+                                                                title={String(option.label)}
+                                                                style={{
+                                                                    width: '60px',
+                                                                    height: '60px',
+                                                                    borderBottom: isSelected
+                                                                        ? '2px solid var(--color-primary, #1F5DA0)'
+                                                                        : undefined,
+                                                                    cursor: isClickable ? 'pointer' : 'default',
+                                                                }}
+                                                                className={`overflow-hidden rounded-md border border-light-white transition-all bg-white ${
+                                                                    isSelected ? 'shadow-sm opacity-100' : 'opacity-75 hover:opacity-100'
+                                                                } ${!available ? 'opacity-40 cursor-not-allowed' : ''}`}
+                                                            >
+                                                                <img
+                                                                    src={colorImg}
+                                                                    alt={String(option.label)}
+                                                                    className="h-full w-full object-cover"
+                                                                    onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
+                                                                />
+                                                            </button>
+                                                        );
+                                                    }
+                                                }
+
                                                 if (isColor && option.hex) {
                                                     const isLightColor = option.hex.toUpperCase() === '#FFFFFF' || option.hex.toUpperCase() === '#FFF' || option.hex.toUpperCase() === '#F5F5DC';
                                                     return (
@@ -572,89 +631,26 @@ const Product = () => {
                                 );
                             })}
 
-                            {/* Quantity Stepper */}
-                            <div className="mt-5 flex items-center gap-3 text-base">
-                                <h3 className="font-medium text-dark">Quantity :</h3>
-                                <div
-                                    style={{ height: '40px', width: '130px' }}
-                                    className="border-primary text-primary flex h-10 w-32 items-center justify-around rounded border-2"
-                                >
-                                    <button
-                                        type="button"
-                                        aria-label="decrease quantity"
-                                        disabled={cartLine ? false : quantity <= 1}
-                                        onClick={() => handleQuantityChange('decrease')}
-                                        className="disabled:text-light-ash p-2 font-semibold hover:opacity-80 transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                            {/* Single product thumbnail when product has no color variants */}
+                            {!axes.some((a) => a.name.toLowerCase() === 'color' || a.name.toLowerCase() === 'colour') && (product.image || gallery[0]) && (
+                                <div className="mt-4">
+                                    <div
+                                        style={{
+                                            width: '60px',
+                                            height: '60px',
+                                            borderBottom: '2px solid var(--color-primary, #1F5DA0)',
+                                            cursor: 'default',
+                                        }}
+                                        className="overflow-hidden rounded-md border border-light-white bg-white shadow-sm"
                                     >
-                                        <svg width="11" height="4" viewBox="0 0 11 4" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                                            <path d="M10.958 0.456468V3.99647H0.367982V0.456468H10.958Z" />
-                                        </svg>
-                                    </button>
-                                    <p className="text-base font-semibold text-dark select-none">{displayQuantity}</p>
-                                    <button
-                                        type="button"
-                                        aria-label="increase quantity"
-                                        disabled={
-                                            cartLine
-                                                ? cartLine.quantity >= (selectedVariant?.stockQuantity || cartLine.maxQuantity || Infinity)
-                                                : quantity >= (selectedVariant?.stockQuantity || Infinity)
-                                        }
-                                        onClick={() => handleQuantityChange('increase')}
-                                        className="disabled:text-light-ash p-2 font-semibold hover:opacity-80 transition-opacity cursor-pointer disabled:cursor-not-allowed"
-                                    >
-                                        <svg width="13" height="13" viewBox="0 0 13 13" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                                            <path d="M8.00675 0.256467V12.6645H5.29475V0.256467H8.00675ZM12.5907 5.20047V7.69647H0.686747V5.20047H12.5907Z" />
-                                        </svg>
-                                    </button>
+                                        <img
+                                            src={product.image || gallery[0]}
+                                            alt={product.name}
+                                            className="h-full w-full object-cover"
+                                            onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
+                                        />
+                                    </div>
                                 </div>
-
-                                <button
-                                    type="button"
-                                    aria-label={inWishlist ? 'Remove from wishlist' : 'Add to wishlist'}
-                                    aria-pressed={inWishlist}
-                                    onClick={handleWishlist}
-                                    style={{ width: '40px', height: '40px', minWidth: '40px', minHeight: '40px' }}
-                                    className={`border-primary text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded border-2 transition-all cursor-pointer ${
-                                        inWishlist ? 'bg-red-50' : 'hover:bg-primary/5'
-                                    }`}
-                                    title={inWishlist ? 'In your wishlist (click to remove)' : 'Add to wishlist'}
-                                >
-                                    <WishListIconLG
-                                        className="h-6 w-6 transition-transform hover:scale-110"
-                                        style={{ width: '24px', height: '24px' }}
-                                        fill={inWishlist ? 'currentColor' : 'none'}
-                                        stroke="currentColor"
-                                    />
-                                </button>
-                            </div>
-
-                            {/* Action Buttons */}
-                            <div className="border-light-ash grid grid-cols-2 gap-4 py-4 text-base font-bold sm:text-lg lg:border-b mt-2">
-                                <button
-                                    type="button"
-                                    className="bg-dark-ash hover:bg-gray disabled:bg-dark-ash/40 rounded-md p-2.5 text-white transition-colors uppercase tracking-wider text-sm font-semibold"
-                                    aria-label="Add to Cart"
-                                    onClick={() => handleAddToCart(false)}
-                                    disabled={!selectedVariant?.purchasable || isAdding}
-                                >
-                                    {isAdding ? 'ADDING...' : 'ADD TO CART'}
-                                </button>
-                                <button
-                                    type="button"
-                                    className="bg-primary hover:bg-dark-primary disabled:bg-primary/40 rounded-md p-2.5 text-white uppercase transition-colors tracking-wider text-sm font-semibold"
-                                    aria-label="Buy Now"
-                                    onClick={() => handleAddToCart(true)}
-                                    disabled={!selectedVariant?.purchasable || isAdding}
-                                >
-                                    {isAdding ? 'PROCESSING...' : 'BUY NOW'}
-                                </button>
-                            </div>
-
-                            {cartQuantity > 0 && (
-                                <p className="mt-2 text-sm text-gray">
-                                    <span className="font-semibold text-primary">{cartQuantity}</span> already in your{' '}
-                                    <Link href="/cart" className="text-primary font-medium hover:underline">cart</Link>.
-                                </p>
                             )}
 
                             {/* Social Share Section */}
@@ -696,11 +692,133 @@ const Product = () => {
                                     </li>
                                 </ul>
                             </div>
+
+                            {/* Bottom-aligned Quantity & Action Buttons */}
+                            <div style={{ marginTop: 'auto', paddingTop: '12px' }}>
+                                {/* Quantity Stepper */}
+                                <div className="flex items-center gap-3 text-base">
+                                    <h3 className="font-medium text-dark">Quantity :</h3>
+                                    <div
+                                        style={{ height: '40px', width: '130px' }}
+                                        className="border-primary text-primary flex h-10 w-32 items-center justify-around rounded border-2"
+                                    >
+                                        <button
+                                            type="button"
+                                            aria-label="decrease quantity"
+                                            disabled={cartLine ? false : quantity <= 1}
+                                            onClick={() => handleQuantityChange('decrease')}
+                                            className="disabled:text-light-ash p-2 font-semibold hover:opacity-80 transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                                        >
+                                            <svg width="11" height="4" viewBox="0 0 11 4" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+                                                <path d="M10.958 0.456468V3.99647H0.367982V0.456468H10.958Z" />
+                                            </svg>
+                                        </button>
+                                        <p className="text-base font-semibold text-dark select-none">{displayQuantity}</p>
+                                        <button
+                                            type="button"
+                                            aria-label="increase quantity"
+                                            disabled={
+                                                cartLine
+                                                    ? cartLine.quantity >= (selectedVariant?.stockQuantity || cartLine.maxQuantity || Infinity)
+                                                    : quantity >= (selectedVariant?.stockQuantity || Infinity)
+                                            }
+                                            onClick={() => handleQuantityChange('increase')}
+                                            className="disabled:text-light-ash p-2 font-semibold hover:opacity-80 transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                                        >
+                                            <svg width="13" height="13" viewBox="0 0 13 13" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
+                                                <path d="M8.00675 0.256467V12.6645H5.29475V0.256467H8.00675ZM12.5907 5.20047V7.69647H0.686747V5.20047H12.5907Z" />
+                                            </svg>
+                                        </button>
+                                    </div>
+
+                                    <button
+                                        type="button"
+                                        aria-label={inWishlist ? 'Remove from wishlist' : 'Add to wishlist'}
+                                        aria-pressed={inWishlist}
+                                        onClick={handleWishlist}
+                                        style={{ width: '40px', height: '40px', minWidth: '40px', minHeight: '40px' }}
+                                        className={`border-primary text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded border-2 transition-all cursor-pointer ${
+                                            inWishlist ? 'bg-red-50' : 'hover:bg-primary/5'
+                                        }`}
+                                        title={inWishlist ? 'In your wishlist (click to remove)' : 'Add to wishlist'}
+                                    >
+                                        <WishListIconLG
+                                            className="h-6 w-6 transition-transform hover:scale-110"
+                                            style={{ width: '24px', height: '24px' }}
+                                            fill={inWishlist ? 'currentColor' : 'none'}
+                                            stroke="currentColor"
+                                        />
+                                    </button>
+                                </div>
+
+                                {/* Action Buttons */}
+                                <div className="grid grid-cols-2 gap-4 pt-4 pb-1 text-base font-bold sm:text-lg lg:border-b mt-2" style={{ borderColor: '#e5e7eb' }}>
+                                    <button
+                                        type="button"
+                                        className="bg-dark-ash hover:bg-gray disabled:bg-dark-ash/40 rounded-md p-2.5 text-white transition-colors uppercase tracking-wider text-sm font-semibold"
+                                        aria-label="Add to Cart"
+                                        onClick={() => handleAddToCart(false)}
+                                        disabled={!selectedVariant?.purchasable || isAdding}
+                                    >
+                                        {isAdding ? 'ADDING...' : 'ADD TO CART'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="bg-primary hover:bg-dark-primary disabled:bg-primary/40 rounded-md p-2.5 text-white uppercase transition-colors tracking-wider text-sm font-semibold"
+                                        aria-label="Buy Now"
+                                        onClick={() => handleAddToCart(true)}
+                                        disabled={!selectedVariant?.purchasable || isAdding}
+                                    >
+                                        {isAdding ? 'PROCESSING...' : 'BUY NOW'}
+                                    </button>
+                                </div>
+
+                                {cartQuantity > 0 && (
+                                    <p className="mt-2 text-sm text-gray">
+                                        <span className="font-semibold text-primary">{cartQuantity}</span> already in your{' '}
+                                        <Link href="/cart" className="text-primary font-medium hover:underline">cart</Link>.
+                                    </p>
+                                )}
+                            </div>
                         </div>
+
+                        {/* Gallery Thumbnails Row (below main image on md+, between image and details on mobile) */}
+                        {gallery.length > 1 && (
+                            <div className="pdp-gallery-thumbs col-span-full md:col-span-6 lg:col-span-5">
+                                <div className="flex flex-wrap gap-2.5">
+                                    {gallery.map((image, index) => (
+                                        <button
+                                            key={image + index}
+                                            type="button"
+                                            aria-label={`Show image ${index + 1}`}
+                                            aria-current={index === activeImage}
+                                            onClick={() => setActiveImage(index)}
+                                            className={`overflow-hidden rounded-md border border-light-white transition-all bg-white cursor-pointer ${
+                                                index === activeImage ? 'shadow-sm opacity-100' : 'opacity-70 hover:opacity-100'
+                                            }`}
+                                            style={{
+                                                width: '96px',
+                                                height: '96px',
+                                                borderBottom: index === activeImage ? '2px solid var(--color-primary, #1F5DA0)' : undefined,
+                                            }}
+                                        >
+                                            <img
+                                                src={image}
+                                                alt=""
+                                                width="96"
+                                                height="96"
+                                                className="h-full w-full object-cover"
+                                                onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
+                                            />
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {/* Product Information Tabs */}
-                    <section aria-labelledby="product-info-section" className="pt-2">
+                    <section aria-labelledby="product-info-section">
                         <h2 id="product-info-section" className="sr-only">Product Information Tabs</h2>
                         <div
                             role="tablist"
@@ -795,64 +913,26 @@ const Product = () => {
                     </section>
                 </div>
 
-                {/* Right Sidebar - Service Features / Why Shop with Us (Col 5 on 2xl) */}
-                <div className="col-span-full grid grid-cols-2 gap-6 2xl:col-span-1">
-                    <section
-                        aria-labelledby="service-features"
-                        className="text-gray bg-light-white 3xl:py-5 3xl:px-6 hidden rounded-xl p-4 text-sm font-medium sm:block 2xl:col-span-2 2xl:min-h-[580px]"
-                    >
-                        <h2 id="service-features" className="text-dark font-semibold text-base mb-4 border-b border-light-ash/40 pb-2">
-                            Why Shop with Us
-                        </h2>
-                        <ul role="list" className="space-y-4">
-                            <li className="flex items-center gap-3">
-                                <span className="hp-trust__icon">
-                                    <ShippedIconMD className="w-5 h-5" />
-                                </span>
-                                <p>Less shipping cost inside <span className="font-bold text-dark">Dhaka City</span></p>
-                            </li>
-                            <li className="flex items-center gap-3">
-                                <span className="hp-trust__icon">
-                                    <AddressIconMD className="w-5 h-5" />
-                                </span>
-                                <p>Home delivery all over Bangladesh</p>
-                            </li>
-                            <li className="flex items-center gap-3">
-                                <span className="hp-trust__icon">
-                                    <TakaIconSM className="w-5 h-5" />
-                                </span>
-                                <p>Various payment methods</p>
-                            </li>
-                            <li className="flex items-center gap-3">
-                                <span className="hp-trust__icon">
-                                    <ReturnMoneyIconMD className="w-5 h-5" />
-                                </span>
-                                <p><span className="font-bold text-dark">15 Days </span>replacement policy only for<span className="font-bold text-dark"> certain products</span></p>
-                            </li>
-                            <li className="flex items-center gap-3">
-                                <span className="hp-trust__icon">
-                                    <ShieldIconMD className="w-5 h-5" />
-                                </span>
-                                <p>1 Month Local Seller Warranty</p>
-                            </li>
-                            <li className="flex items-center gap-3">
-                                <span className="hp-trust__icon">
-                                    <RedPhoneCallIconMD className="w-5 h-5" />
-                                </span>
-                                <p>Dedicated Customer Support</p>
-                            </li>
-                            <li className="flex items-center gap-3">
-                                <span className="hp-trust__icon">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5" aria-hidden="true">
-                                        <path d="M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z" />
-                                        <path d="m9 12 2 2 4-4" />
-                                    </svg>
-                                </span>
-                                <p>Verified and Trusted Sellers</p>
-                            </li>
-                        </ul>
-                    </section>
-                </div>
+                {/* Right Sidebar - Most Recently Viewed or You May Also Like (Col 5 on 2xl) */}
+                {sidebarProduct && (
+                    <div className="col-span-full grid grid-cols-2 gap-6 2xl:col-span-1">
+                        <section
+                            aria-labelledby="sidebar-product-heading"
+                            className="text-dark bg-slate-100 3xl:py-5 3xl:px-6 rounded-xl p-4 text-sm font-medium 2xl:col-span-2"
+                        >
+                            <h2
+                                id="sidebar-product-heading"
+                                className="text-dark font-semibold text-base mb-4 pb-2"
+                                style={{ borderBottom: '1px solid #e5e7eb' }}
+                            >
+                                {isShowingRecentlyViewed ? 'Recently Viewed' : 'You May Also Like'}
+                            </h2>
+                            <div className="max-w-xs mx-auto 2xl:max-w-none">
+                                {renderProductCard(sidebarProduct)}
+                            </div>
+                        </section>
+                    </div>
+                )}
 
                 {/* Related Products Section */}
                 <div className="relative col-span-full mt-4">
@@ -881,25 +961,7 @@ const Product = () => {
                         <div className="py-4 lg:py-6 lg:px-6">
                             {related.length > 0 ? (
                                 <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-                                    {related.map((entry: any) => (
-                                        <ProductCard
-                                            key={entry.id}
-                                            product={entry}
-                                            quantity={cartItems.find((line) => line.variantId === entry.defaultVariantId)?.quantity ?? 0}
-                                            onAdd={() => {
-                                                addToCart(entry.defaultVariantId, 1, entry.name);
-                                            }}
-                                            onIncrease={() => {
-                                                const line = cartItems.find((item) => item.variantId === entry.defaultVariantId);
-                                                if (line) increaseQty(line.id);
-                                            }}
-                                            onDecrease={() => {
-                                                const line = cartItems.find((item) => item.variantId === entry.defaultVariantId);
-                                                if (line) decreaseQty(line.id);
-                                            }}
-                                            onQuickView={handleQuickViewOpen}
-                                        />
-                                    ))}
+                                    {related.map((entry: any) => renderProductCard(entry))}
                                 </div>
                             ) : (
                                 <p className="text-center py-8 text-gray">No related products found.</p>
@@ -1052,8 +1114,8 @@ function ProductSkeleton() {
                 </div>
                 <div className="col-span-full 2xl:col-span-1 hidden 2xl:block">
                     <div className="h-[580px] rounded-xl bg-slate-100 animate-pulse p-4 space-y-6">
-                        {[...Array(7)].map((_, i) => (
-                            <div key={i} className="h-8 w-full bg-slate-200 rounded" />
+                        {[...Array(5)].map((_, i) => (
+                            <div key={i} className="h-16 w-full bg-slate-200 rounded" />
                         ))}
                     </div>
                 </div>

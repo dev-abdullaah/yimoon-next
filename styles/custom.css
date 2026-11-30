@@ -3455,5 +3455,18 @@ a.kq-footer__contact-val:hover {
     cursor: not-allowed;
 }
 
+@media (max-width: 767px) {
+    .pdp-gallery-main {
+        order: 1;
+    }
+    .pdp-gallery-thumbs {
+        order: 2;
+    }
+    .pdp-details-col {
+        order: 3;
+    }
+}
+
+
 
 

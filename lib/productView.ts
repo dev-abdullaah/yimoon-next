@@ -10,6 +10,7 @@ export interface VariantView {
     color?: { id: number; name: string; code: string | null } | null;
     sizeId?: number | null;
     size?: { id: number; name: string } | null;
+    image?: string | null;
     attributes: Record<string, any>;
     price: number;
     compareAtPrice: number | null;
@@ -186,6 +187,8 @@ export function toVariantView(variant: any): VariantView | null {
     if (!variant) return null;
     if (variant.__isVariantView) return variant;
 
+    const rawImg = variant.image_url ?? variant.image ?? variant.photo_url ?? variant.photo ?? null;
+
     return {
         __isVariantView: true,
         id: variant.id,
@@ -195,6 +198,7 @@ export function toVariantView(variant: any): VariantView | null {
         color: variant.color ?? null,
         sizeId: variant.size_id ?? variant.sizeId ?? null,
         size: variant.size ?? null,
+        image: rawImg ? getProductImageUrl(rawImg) : null,
         attributes: variant.attributes ?? {},
         price: Number(variant.price ?? 0),
         compareAtPrice: variant.compare_at_price === null || variant.compare_at_price === undefined
