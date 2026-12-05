@@ -3,7 +3,6 @@
 
 import React from 'react';
 import Hero from '@/components/Home/Category/Hero';
-import TrustBar from '@/components/Home/TrustBar';
 import ProdCategory from '@/components/Home/Category/ProdCategory';
 import BestDeals from '@/components/Home/Products/BestDeals';
 import Fashion from '@/components/Home/Category/Fashion';
@@ -34,17 +33,9 @@ function CompleteHomeSkeleton() {
     return (
         <div className="hp-stack">
             {/* 1. Full-width Hero Carousel Skeleton */}
-            <div className="space-y-4 md:space-y-6">
-                <div className="main-grid main-grid--full">
-                    <div className="carousel carousel--full">
-                        <div className="w-full h-full bg-gray-200 animate-pulse rounded-12" />
-                    </div>
-                </div>
-                {/* 2. TrustBar Skeleton */}
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 py-2">
-                    {[...Array(4)].map((_, i) => (
-                        <div key={i} className="h-12 md:h-14 bg-gray-100 rounded-lg animate-pulse" />
-                    ))}
+            <div className="main-grid main-grid--full">
+                <div className="carousel carousel--full">
+                    <div className="w-full h-full bg-gray-200 animate-pulse rounded-12" />
                 </div>
             </div>
 
@@ -104,15 +95,6 @@ export default function HomePage() {
                 {activeSectionKeys.map((key) => {
                     const Component = SECTION_COMPONENTS[key];
                     if (!Component) return null;
-
-                    if (key === 'hero') {
-                        return (
-                            <div key={key} className="space-y-4 md:space-y-6">
-                                <Component />
-                                <TrustBar />
-                            </div>
-                        );
-                    }
 
                     return <Component key={key} />;
                 })}
