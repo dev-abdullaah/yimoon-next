@@ -9,7 +9,7 @@ declare global {
 }
 
 export const initFacebookPixel = (): void => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !FACEBOOK_PIXEL_ID) return;
 
     if (typeof window.fbq !== 'function') {
         (function (f: any, b: any, e: any, v: any, n?: any, t?: any, s?: any) {

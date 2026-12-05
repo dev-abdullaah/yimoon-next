@@ -5,6 +5,8 @@ import React from 'react';
 import { Metadata, Viewport } from 'next';
 import ConditionalLayout from './ConditionalLayout';
 import Providers from '@/components/Providers';
+import FbPixelTracker from '@/components/FbPixelTracker';
+import { FACEBOOK_PIXEL_ID } from '@/lib/config';
 
 const inter = { className: 'font-sans' };
 
@@ -82,15 +84,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </noscript>
 
         {/* Facebook Pixel (noscript) */}
-        <noscript>
-          <img
-            height="1"
-            width="1"
-            style={{ display: 'none' }}
-            src="https://www.facebook.com/tr?id=1177950201042712&ev=PageView&noscript=1"
-          />
-        </noscript>
+        {FACEBOOK_PIXEL_ID && (
+          <noscript>
+            <img
+              height="1"
+              width="1"
+              style={{ display: 'none' }}
+              src={`https://www.facebook.com/tr?id=${FACEBOOK_PIXEL_ID}&ev=PageView&noscript=1`}
+              alt=""
+            />
+          </noscript>
+        )}
 
+        <FbPixelTracker />
         <Providers>
           <ConditionalLayout>{children}</ConditionalLayout>
         </Providers>

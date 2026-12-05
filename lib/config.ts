@@ -22,9 +22,12 @@ export const WEBSITE_URL: string = (
 export const GOOGLE_CLIENT_ID: string | undefined = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
 
 /**
- * Facebook Pixel id.
+ * Meta (Facebook) Pixel id.
  *
- * Server-side on purpose: it is not `NEXT_PUBLIC_`, so it is not inlined into the
- * page bundle for anyone to read.
+ * Uses `NEXT_PUBLIC_FACEBOOK_PIXEL_ID` so it is available to the client-side
+ * pixel initializer (`utils/fbpixel.ts`) as well as `<noscript>` in `app/layout.tsx`.
+ * Rejects unset or placeholder values so tracking stays disabled until configured.
  */
-export const FACEBOOK_PIXEL_ID: string | undefined = process.env.FACEBOOK_PIXEL_ID;
+const rawFacebookPixelId = process.env.NEXT_PUBLIC_FACEBOOK_PIXEL_ID?.trim();
+export const FACEBOOK_PIXEL_ID: string | undefined =
+    rawFacebookPixelId && /^\d+$/.test(rawFacebookPixelId) ? rawFacebookPixelId : undefined;
