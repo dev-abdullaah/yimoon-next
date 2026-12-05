@@ -3444,7 +3444,7 @@ a.kq-footer__contact-val:hover {
 
 @media (min-width: 520px) {
     .lp-dropdown {
-        width: 128px;
+        width: 96px;
     }
 }
 
@@ -3454,8 +3454,8 @@ a.kq-footer__contact-val:hover {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    padding: 0 10px 0 11px;
+    gap: 4px;
+    padding: 0 8px 0 9px;
     border: 1.5px solid #cbd5e1;
     border-radius: 9px;
     background-color: #ffffff;
