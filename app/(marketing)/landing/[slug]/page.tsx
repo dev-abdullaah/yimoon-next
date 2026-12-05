@@ -4,14 +4,15 @@
 import React, { useState, useMemo, useCallback, useEffect, FormEvent, useRef } from 'react';
 import Link from 'next/link';
 import { toast } from 'react-hot-toast';
-import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useFloatingCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
-import { catalogApi, reviewApi, checkoutApi, PLACEHOLDER_IMAGE } from '@/lib/api';
+import { catalogApi, cartApi, reviewApi, checkoutApi, PLACEHOLDER_IMAGE } from '@/lib/api';
 import { toProductView, selectableVariants, variantOptionAxes, VariantView } from '@/lib/productView';
 import { getProductRelativeUrl, getCategoryRelativeUrl } from '@/utils/urlHelper';
 import { fbTrack } from '@/utils/fbpixel';
+import ProductDescription from '@/components/Product/ProductDescription';
 
 /** Star row for a 0–5 rating. */
 interface RatingStarsProps {
@@ -67,28 +68,85 @@ function getVariantAttributeValue(variant: any, axisName: string): string | null
 export default function ProductLandingPage() {
     const params = useParams<{ slug: string }>();
     const slug = params?.slug;
-    const router = useRouter();
     const searchParams = useSearchParams();
 
-    const { addToCart, cartItems, increaseQty, decreaseQty, clearCart } = useFloatingCart();
+    const { clearCart } = useFloatingCart();
     const { isAuthenticated } = useAuth();
 
-    // Product and Variant States
-    const [quantity, setQuantity] = useState<number>(1);
+    // Product and Multi-Variant Selection States
     const [activeImage, setActiveImage] = useState<number>(0);
-    const [selection, setSelection] = useState<Record<string, string | number>>({});
-    const [activeTab, setActiveTab] = useState<string>('description');
-    const [isAdding, setIsAdding] = useState<boolean>(false);
+    // Map of variantId -> quantity (> 0 means checked/selected)
+    const [selectedQuantities, setSelectedQuantities] = useState<Record<string, number>>({});
+    // Active size variantId per color card dropdown (keyed by lowercase color name)
+    const [colorCardVariantId, setColorCardVariantId] = useState<Record<string, string>>({});
+    // Which color card's custom size dropdown is currently open
+    const [openSizeMenuColor, setOpenSizeMenuColor] = useState<string | null>(null);
+    // Fallback single-product quantity when product has no selectable variants
+    const [singleQuantity, setSingleQuantity] = useState<number>(1);
+    // Active color tab/highlight for gallery preview when multiple colors exist
+    const [focusedColor, setFocusedColor] = useState<string | null>(null);
+    const [activeTab, setActiveTab] = useState<string>('specifications');
+
+    useEffect(() => {
+        if (!openSizeMenuColor) return;
+        const handleOutside = (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('[data-lp-dropdown]')) return;
+            setOpenSizeMenuColor(null);
+        };
+        const handleEsc = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setOpenSizeMenuColor(null);
+        };
+        document.addEventListener('mousedown', handleOutside);
+        document.addEventListener('keydown', handleEsc);
+        return () => {
+            document.removeEventListener('mousedown', handleOutside);
+            document.removeEventListener('keydown', handleEsc);
+        };
+    }, [openSizeMenuColor]);
+
+    // Fetch available shipping rules from backend (Delivery Charges & Free Shipping settings)
+    const { data: paymentMethodsData } = useQuery({
+        queryKey: ['checkoutPaymentMethods'],
+        queryFn: () => checkoutApi.getPaymentMethods(),
+        staleTime: 5 * 60 * 1000,
+    });
+
+    const shippingConfig =
+        paymentMethodsData?.data?.shipping ??
+        paymentMethodsData?.shipping ??
+        null;
+
+    const chargeShipping: boolean = Boolean(shippingConfig?.charge_shipping ?? true);
+    const defaultBackendZone: 'inside_dhaka' | 'outside_dhaka' =
+        shippingConfig?.default_zone === 'inside_dhaka' ? 'inside_dhaka' : 'outside_dhaka';
+    const insideDhakaRate: number = Number(shippingConfig?.zones?.inside_dhaka?.flat_rate ?? 70);
+    const outsideDhakaRate: number = Number(shippingConfig?.zones?.outside_dhaka?.flat_rate ?? 100);
+    const insideDhakaFreeThreshold: number | null =
+        shippingConfig?.zones?.inside_dhaka?.free_threshold !== undefined && shippingConfig?.zones?.inside_dhaka?.free_threshold !== null
+            ? Number(shippingConfig.zones.inside_dhaka.free_threshold)
+            : null;
+    const outsideDhakaFreeThreshold: number | null =
+        shippingConfig?.zones?.outside_dhaka?.free_threshold !== undefined && shippingConfig?.zones?.outside_dhaka?.free_threshold !== null
+            ? Number(shippingConfig.zones.outside_dhaka.free_threshold)
+            : null;
 
     // Landing Page Direct Checkout States
     const [customerName, setCustomerName] = useState<string>('');
     const [phoneNumber, setPhoneNumber] = useState<string>('');
     const [address, setAddress] = useState<string>('');
-    const [shippingZone, setShippingZone] = useState<'inside_dhaka' | 'outside_dhaka'>('inside_dhaka');
+    const [shippingZone, setShippingZone] = useState<'inside_dhaka' | 'outside_dhaka'>('outside_dhaka');
+    const hasUserPickedZoneRef = useRef<boolean>(false);
     const [notes, setNotes] = useState<string>('');
     const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
     const [formErrors, setFormErrors] = useState<{ name?: string; phone?: string; address?: string }>({});
     const [placedOrder, setPlacedOrder] = useState<any | null>(null);
+
+    // Sync default zone from backend once loaded (if user hasn't picked one yet)
+    useEffect(() => {
+        if (!shippingConfig || hasUserPickedZoneRef.current) return;
+        setShippingZone(defaultBackendZone);
+    }, [shippingConfig, defaultBackendZone]);
 
     // UTM / Ad campaign attribution state
     const [utmData, setUtmData] = useState<{
@@ -158,111 +216,261 @@ export default function ProductLandingPage() {
         });
     }, [product]);
 
-    /**
-     * Resolves the selected variant based on user attribute choices.
-     */
-    const selectedVariant = useMemo<VariantView | null>(() => {
-        if (variants.length === 0) return product?.defaultVariant ?? null;
+    const colorAxis = useMemo(
+        () => axes.find((a) => a.name.toLowerCase() === 'color' || a.name.toLowerCase() === 'colour') ?? null,
+        [axes]
+    );
+    const sizeAxis = useMemo(
+        () => axes.find((a) => a.name.toLowerCase() === 'size') ?? null,
+        [axes]
+    );
+    const hasVariants = variants.length > 0;
+    const hasColorOptions = Boolean(colorAxis && colorAxis.values.length > 0);
+    const hasSizeOptions = Boolean(sizeAxis && sizeAxis.values.length > 0);
 
-        const chosen = Object.entries(selection);
-        const matches = variants.filter((variant) => chosen.every(([axis, value]) => {
-            const vVal = getVariantAttributeValue(variant, axis);
-            return vVal !== null && vVal.toLowerCase() === String(value).toLowerCase();
-        }));
+    const selectionLabelBn =
+        hasColorOptions && hasSizeOptions
+            ? 'কালার ও সাইজ'
+            : hasColorOptions
+                ? 'কালার'
+                : hasSizeOptions
+                    ? 'সাইজ'
+                    : 'প্রোডাক্ট';
 
-        if (matches.length === 0) return product?.defaultVariant ?? variants[0] ?? null;
-        if (matches.length === 1) return matches[0];
+    const selectionCtaText = `${selectionLabelBn} সিলেক্ট করুন`;
+    const selectionHeadingText =
+        hasColorOptions || hasSizeOptions
+            ? `আপনার পছন্দের ${selectionLabelBn} সিলেক্ট করুন`
+            : 'প্রোডাক্টের পরিমাণ সিলেক্ট করুন';
+    const selectionSubtitleText =
+        hasColorOptions && hasSizeOptions
+            ? 'একাধিক কালার কার্ডে টিক (✓) দিয়ে সাইজ ও পরিমাণ নির্ধারণ করুন'
+            : hasColorOptions
+                ? 'একাধিক কালার কার্ডে টিক (✓) দিয়ে পরিমাণ নির্ধারণ করুন'
+                : hasSizeOptions
+                    ? 'একাধিক সাইজ কার্ডে টিক (✓) দিয়ে পরিমাণ নির্ধারণ করুন'
+                    : 'আপনার প্রয়োজন অনুযায়ী প্রোডাক্টের পরিমাণ নির্ধারণ করুন';
 
-        return [...matches].sort((a, b) => a.price - b.price)[0];
-    }, [variants, selection, product?.defaultVariant]);
-
-    // Initialize option choices
+    // Initialize default selection once product loads
     useEffect(() => {
         if (!product) return;
 
-        const initial: Record<string, string | number> = {};
+        if (variants.length > 0) {
+            if (sizeAxis) {
+                // Require explicit size selection before a card can be selected
+                setSelectedQuantities({});
+                setColorCardVariantId({});
+                setFocusedColor(colorAxis?.values[0] ? String(colorAxis.values[0].label) : null);
+            } else {
+                const preferred =
+                    (product.defaultVariant && (product.defaultVariant.inStock || product.defaultVariant.purchasable)
+                        ? product.defaultVariant
+                        : null) ??
+                    variants.find((v) => v.inStock || v.purchasable) ??
+                    variants[0];
 
-        for (const axis of axes) {
-            const preferred = getVariantAttributeValue(selectedVariant, axis.name);
-            initial[axis.name] = preferred ?? axis.values[0]?.label ?? '';
+                if (preferred && (preferred.inStock || preferred.purchasable)) {
+                    setSelectedQuantities({ [String(preferred.id)]: 1 });
+                    const prefColor = getVariantAttributeValue(preferred, 'Color');
+                    setFocusedColor(prefColor);
+                } else {
+                    setSelectedQuantities({});
+                    setFocusedColor(colorAxis?.values[0] ? String(colorAxis.values[0].label) : null);
+                }
+            }
+        } else {
+            setSelectedQuantities({});
+            setSingleQuantity(1);
         }
-
-        setSelection(initial);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [product?.id, axes.length]);
+    }, [product?.id]);
 
-    // Clamp quantity to available stock
-    useEffect(() => {
-        const ceiling = selectedVariant?.stockQuantity || 0;
-        setQuantity((prev) => (ceiling > 0 ? Math.min(prev, ceiling) : prev));
-    }, [selectedVariant?.id, selectedVariant?.stockQuantity]);
-
-    const cartLine = useMemo(() => {
-        return cartItems.find((item) => item.variantId === selectedVariant?.id);
-    }, [cartItems, selectedVariant?.id]);
-
-    const handleSelect = useCallback((axisName: string, value: string | number) => {
-        setSelection((prev) => {
-            const next = { ...prev, [axisName]: value };
-
-            const stillValid = selectableVariants({ variants }).some((variant) =>
-                Object.entries(next).every(([axis, chosen]) => {
-                    const vVal = getVariantAttributeValue(variant, axis);
-                    return vVal !== null && vVal.toLowerCase() === String(chosen).toLowerCase();
-                })
-            );
-
-            return stillValid ? next : { [axisName]: value };
-        });
-    }, [variants]);
-
-    const handleQuantityChange = useCallback((action: 'increase' | 'decrease') => {
-        const ceiling = selectedVariant?.stockQuantity || Infinity;
-        if (action === 'increase') {
-            setQuantity((prev) => Math.min(prev + 1, ceiling));
-        } else if (action === 'decrease') {
-            setQuantity((prev) => Math.max(1, prev - 1));
+    // Build ordered list of selected line items
+    const selectedItems = useMemo<{ variant: VariantView; quantity: number }[]>(() => {
+        if (!hasVariants) {
+            if (!product?.defaultVariant || singleQuantity <= 0) return [];
+            return [{ variant: product.defaultVariant, quantity: singleQuantity }];
         }
-    }, [selectedVariant?.stockQuantity]);
+        return variants
+            .filter((v) => (selectedQuantities[String(v.id)] || 0) > 0)
+            .map((v) => ({ variant: v, quantity: selectedQuantities[String(v.id)] }));
+    }, [hasVariants, variants, selectedQuantities, product?.defaultVariant, singleQuantity]);
 
-    const handleAddToCart = useCallback(async (thenCheckout = false) => {
-        const targetVariant = selectedVariant || product?.defaultVariant || variants[0];
-        if (!targetVariant?.purchasable && !targetVariant?.inStock) {
-            toast.error('This option is currently unavailable.');
+    // Primary variant for header price/stock display (focused color or first selected or default)
+    const displayVariant = useMemo<VariantView | null>(() => {
+        if (selectedItems.length > 0) return selectedItems[0].variant;
+        if (focusedColor) {
+            const match = variants.find(
+                (v) => getVariantAttributeValue(v, 'Color')?.toLowerCase() === focusedColor.toLowerCase()
+            );
+            if (match) return match;
+        }
+        return product?.defaultVariant ?? variants[0] ?? null;
+    }, [selectedItems, focusedColor, variants, product?.defaultVariant]);
+
+    // Checked colors (when product has a Color axis)
+    const checkedColors = useMemo<Set<string>>(() => {
+        const set = new Set<string>();
+        if (!colorAxis) return set;
+        for (const item of selectedItems) {
+            const c = getVariantAttributeValue(item.variant, 'Color');
+            if (c) set.add(c.toLowerCase());
+        }
+        return set;
+    }, [colorAxis, selectedItems]);
+
+    // Helper: switch gallery image if a variant has a matching image
+    const syncGalleryToVariant = useCallback((variant: VariantView | null | undefined, galleryList: string[]) => {
+        if (!variant?.image) return;
+        const idx = galleryList.findIndex((img) => img === variant.image);
+        if (idx >= 0) setActiveImage(idx);
+    }, []);
+
+    // Toggle a specific variant checkbox
+    const toggleVariantSelection = useCallback((variant: VariantView, galleryList: string[]) => {
+        if (!variant.inStock && !variant.purchasable) return;
+        const key = String(variant.id);
+        setSelectedQuantities((prev) => {
+            const next = { ...prev };
+            if (next[key]) {
+                delete next[key];
+            } else {
+                next[key] = 1;
+                syncGalleryToVariant(variant, galleryList);
+            }
+            return next;
+        });
+    }, [syncGalleryToVariant]);
+
+    // Toggle an entire color card checkbox
+    const toggleColorCheckbox = useCallback((colorLabel: string, galleryList: string[]) => {
+        const colorLower = colorLabel.toLowerCase();
+        const colorVariants = variants.filter(
+            (v) => getVariantAttributeValue(v, 'Color')?.toLowerCase() === colorLower
+        );
+        if (colorVariants.length === 0) return;
+
+        const hasSizesForColor = Boolean(sizeAxis) && colorVariants.some(
+            (v) => Boolean(getVariantAttributeValue(v, 'Size'))
+        );
+
+        setFocusedColor(colorLabel);
+
+        const anyCurrentlyChecked = colorVariants.some((v) => (selectedQuantities[String(v.id)] || 0) > 0);
+        if (anyCurrentlyChecked) {
+            setSelectedQuantities((prev) => {
+                const next = { ...prev };
+                for (const v of colorVariants) {
+                    delete next[String(v.id)];
+                }
+                return next;
+            });
+            if (hasSizesForColor) {
+                setColorCardVariantId((prev) => {
+                    const next = { ...prev };
+                    delete next[colorLower];
+                    return next;
+                });
+            }
             return;
         }
 
-        setIsAdding(true);
-
-        try {
-            if (thenCheckout && cartLine) {
-                router.push('/checkout');
-                return;
-            }
-
-            const qtyToAdd = cartLine ? 1 : quantity;
-            await addToCart(targetVariant.id, qtyToAdd, product?.name);
-
-            if (thenCheckout) {
-                router.push('/checkout');
-            }
-        } finally {
-            setIsAdding(false);
+        const activeId = colorCardVariantId[colorLower];
+        if (hasSizesForColor && !activeId) {
+            toast.error('দয়া করে প্রথমে সাইজ সিলেক্ট করুন');
+            setOpenSizeMenuColor(colorLower);
+            return;
         }
-    }, [addToCart, selectedVariant, product?.defaultVariant, variants, quantity, cartLine, router, product?.name]);
+
+        const preferredVariant =
+            (activeId ? colorVariants.find((v) => String(v.id) === activeId && (v.inStock || v.purchasable)) : null) ??
+            colorVariants.find((v) => v.inStock || v.purchasable);
+
+        if (!preferredVariant) {
+            toast.error(`${colorLabel} কালারটি বর্তমানে স্টকে নেই`);
+            return;
+        }
+
+        setSelectedQuantities((prev) => ({ ...prev, [String(preferredVariant.id)]: 1 }));
+        syncGalleryToVariant(preferredVariant, galleryList);
+    }, [variants, sizeAxis, selectedQuantities, colorCardVariantId, syncGalleryToVariant]);
+
+    // Handle changing the Size dropdown on a color card
+    const handleColorCardSizeChange = useCallback((colorLabel: string, newVariantId: string) => {
+        const colorLower = colorLabel.toLowerCase();
+        const colorVariants = variants.filter(
+            (v) => getVariantAttributeValue(v, 'Color')?.toLowerCase() === colorLower
+        );
+        const targetVariant = colorVariants.find((v) => String(v.id) === newVariantId);
+        if (!targetVariant || (!targetVariant.inStock && !targetVariant.purchasable)) return;
+
+        setColorCardVariantId((prev) => ({ ...prev, [colorLower]: newVariantId }));
+
+        setSelectedQuantities((prev) => {
+            const next = { ...prev };
+            // Move existing quantity from the previous size of this color (or default to 1 and check the card)
+            let prevQty = 0;
+            for (const v of colorVariants) {
+                const k = String(v.id);
+                if (next[k]) {
+                    prevQty += next[k];
+                    delete next[k];
+                }
+            }
+            const ceiling = targetVariant.stockQuantity || Infinity;
+            next[newVariantId] = Math.min(prevQty > 0 ? prevQty : 1, ceiling);
+            return next;
+        });
+    }, [variants]);
+
+    // Adjust quantity for a specific checked variant
+    const updateVariantQuantity = useCallback((variant: VariantView, delta: number) => {
+        const key = String(variant.id);
+        const ceiling = variant.stockQuantity || Infinity;
+        setSelectedQuantities((prev) => {
+            const current = prev[key] || 0;
+            const nextQty = current + delta;
+            if (nextQty <= 0) {
+                const copy = { ...prev };
+                delete copy[key];
+                return copy;
+            }
+            return { ...prev, [key]: Math.min(nextQty, ceiling) };
+        });
+    }, []);
+
+    // Fallback single-variant quantity change
+    const handleSingleQuantityChange = useCallback((action: 'increase' | 'decrease') => {
+        const ceiling = product?.defaultVariant?.stockQuantity || product?.stockQuantity || Infinity;
+        if (action === 'increase') {
+            setSingleQuantity((prev) => Math.min(prev + 1, ceiling));
+        } else {
+            setSingleQuantity((prev) => Math.max(1, prev - 1));
+        }
+    }, [product?.defaultVariant?.stockQuantity, product?.stockQuantity]);
 
     // Financial & Shipping Calculations
-    const effectivePrice = selectedVariant?.price ?? product?.price ?? 0;
-    const comparePrice = selectedVariant?.compareAtPrice ?? product?.compareAtPrice ?? null;
+    const effectivePrice = displayVariant?.price ?? product?.price ?? 0;
+    const comparePrice = displayVariant?.compareAtPrice ?? product?.compareAtPrice ?? null;
     const hasDiscount = comparePrice !== null && Number(comparePrice) > Number(effectivePrice);
     const saveAmount = hasDiscount ? Math.round(Number(comparePrice) - Number(effectivePrice)) : 0;
     const brandName = typeof product?.brand === 'object' && product?.brand !== null
         ? ((product.brand as any).name || 'King Queen')
         : (product?.brand || 'King Queen');
 
-    const subtotal = effectivePrice * quantity;
-    const isFreeShipping = quantity >= 3;
-    const shippingCost = isFreeShipping ? 0 : (shippingZone === 'inside_dhaka' ? 80 : 120);
+    const totalQuantity = useMemo(
+        () => selectedItems.reduce((sum, item) => sum + item.quantity, 0),
+        [selectedItems]
+    );
+    const subtotal = useMemo(
+        () => selectedItems.reduce((sum, item) => sum + item.variant.price * item.quantity, 0),
+        [selectedItems]
+    );
+    const activeZoneFreeThreshold = shippingZone === 'inside_dhaka' ? insideDhakaFreeThreshold : outsideDhakaFreeThreshold;
+    const activeZoneBaseFee = shippingZone === 'inside_dhaka' ? insideDhakaRate : outsideDhakaRate;
+    const isFreeDeliveryEligible = !chargeShipping || (activeZoneFreeThreshold !== null && subtotal >= activeZoneFreeThreshold);
+    const isFreeShipping = subtotal > 0 && isFreeDeliveryEligible;
+    const shippingCost = !chargeShipping ? 0 : (subtotal > 0 && isFreeDeliveryEligible ? 0 : activeZoneBaseFee);
     const grandTotal = subtotal + shippingCost;
 
     // Smooth scroll to Direct Order Form
@@ -272,10 +480,12 @@ export default function ProductLandingPage() {
             hasTrackedCheckoutRef.current = true;
             fbTrack('InitiateCheckout', {
                 content_name: product.name,
-                content_ids: [String(product.id)],
+                content_ids: selectedItems.length > 0
+                    ? selectedItems.map((i) => String(i.variant.id))
+                    : [String(product.id)],
                 value: grandTotal,
                 currency: 'BDT',
-                num_items: quantity,
+                num_items: totalQuantity || 1,
             });
         }
         const el = document.getElementById('order-form');
@@ -317,18 +527,29 @@ export default function ProductLandingPage() {
 
         if (!product) return;
 
-        const targetVariant = selectedVariant || product.defaultVariant || variants[0];
-        if (!targetVariant?.purchasable && !targetVariant?.inStock) {
-            toast.error('এই প্রোডাক্টটি বর্তমানে স্টকে নেই');
+        if (selectedItems.length === 0) {
+            toast.error(`অর্ডার করতে কমপক্ষে একটি ${selectionLabelBn} সিলেক্ট করুন`);
+            const selectorEl = document.getElementById('variant-selector');
+            if (selectorEl) selectorEl.scrollIntoView({ behavior: 'smooth' });
+            return;
+        }
+
+        const unavailableItem = selectedItems.find(
+            (item) => !item.variant.purchasable && !item.variant.inStock
+        );
+        if (unavailableItem) {
+            toast.error('সিলেক্ট করা একটি আইটেম বর্তমানে স্টকে নেই');
             return;
         }
 
         setIsSubmitting(true);
 
         try {
-            // Synchronize cart with single landing purchase
+            // Synchronize cart with all selected landing items
             await clearCart();
-            await addToCart(targetVariant.id, quantity, product.name);
+            for (const item of selectedItems) {
+                await cartApi.addItem(item.variant.id, item.quantity);
+            }
 
             // Construct order attribution notes
             const utmParts = Object.entries(utmData)
@@ -356,15 +577,16 @@ export default function ProductLandingPage() {
             const orderData = response?.data?.order || response?.order || response?.data || response;
 
             setPlacedOrder(orderData);
+            await clearCart();
             toast.success('🎉 আপনার অর্ডারটি সফলভাবে সম্পন্ন হয়েছে!');
 
             // Track Meta Pixel Purchase event
             fbTrack('Purchase', {
                 content_name: product.name,
-                content_ids: [String(product.id)],
+                content_ids: selectedItems.map((i) => String(i.variant.id)),
                 value: grandTotal,
                 currency: 'BDT',
-                num_items: quantity,
+                num_items: totalQuantity,
             });
 
             // Scroll up to confirmation block smoothly
@@ -399,312 +621,614 @@ export default function ProductLandingPage() {
 
     const gallery = product.gallery.length ? product.gallery : [PLACEHOLDER_IMAGE];
     const reviewList = data?.data?.reviews ?? data?.reviews ?? [];
-    return (
-        <main className="container mx-auto px-3.5 sm:px-6 lg:px-8 py-3 sm:py-6 max-w-4xl overflow-x-hidden pb-36 md:pb-16">
-            {/* Breadcrumb Navigation */}
-            <nav aria-label="Breadcrumb" className="text-xs sm:text-sm text-gray mb-3 sm:mb-5">
-                <ol className="flex flex-wrap items-center gap-1.5">
-                    <li><Link href="/" className="hover:text-primary transition-colors">Home</Link></li>
-                    <li aria-hidden="true">/</li>
-                    <li><Link href="/catalog" className="hover:text-primary transition-colors">Shop</Link></li>
-                    {product.category && (
-                        <>
-                            <li aria-hidden="true">/</li>
-                            <li>
-                                <Link href={getCategoryRelativeUrl(product.category)} className="hover:text-primary transition-colors">
-                                    {product.category.name}
-                                </Link>
-                            </li>
-                        </>
-                    )}
-                    <li aria-hidden="true">/</li>
-                    <li aria-current="page" className="text-dark font-medium truncate max-w-[250px] sm:max-w-none">{product.name}</li>
-                </ol>
-            </nav>
+    const discountPercent = hasDiscount && Number(comparePrice) > 0
+        ? Math.round((1 - Number(effectivePrice) / Number(comparePrice)) * 100)
+        : 0;
+    const freeShippingProgress = activeZoneFreeThreshold && activeZoneFreeThreshold > 0
+        ? Math.min(100, Math.round((subtotal / activeZoneFreeThreshold) * 100))
+        : (isFreeDeliveryEligible ? 100 : 0);
 
-            <section className="mb-8 space-y-10">
-                <div className="text-dark border-light-ash relative grid grid-cols-12 gap-6 border-b pb-8 lg:gap-8 lg:border-none lg:pb-0 xl:gap-12">
-                        {/* Gallery Section (5 Columns) */}
-                        <div className="col-span-full my-auto py-2 md:col-span-6 md:py-0 lg:col-span-5">
-                            <div className="space-y-3">
-                                <div className="relative overflow-hidden rounded-md border border-light-white bg-white">
-                                    <img
-                                        src={gallery[Math.min(activeImage, gallery.length - 1)]}
-                                        alt={product.name}
-                                        width="540"
-                                        height="540"
-                                        className="aspect-square w-full object-cover rounded-md"
-                                        onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
-                                    />
+    return (
+        <main className="lp-page">
+            {/* Top Offer Announcement Bar */}
+            <div className="lp-topbar">
+                <div className="lp-topbar-inner">
+                    <span className="inline-flex items-center gap-2">
+                        <span className="lp-pulse-dot" />
+                        {!chargeShipping ? (
+                            <span>সারা দেশে <strong style={{ color: '#6ee7b7' }}>ফ্রি ডেলিভারি</strong></span>
+                        ) : activeZoneFreeThreshold !== null ? (
+                            <span>৳{activeZoneFreeThreshold}+ অর্ডারে <strong style={{ color: '#6ee7b7' }}>সারা দেশে ফ্রি ডেলিভারি</strong></span>
+                        ) : (
+                            <span>সারা দেশে দ্রুত ডেলিভারি সুবিধা</span>
+                        )}
+                    </span>
+                    <span style={{ color: '#64748b' }}>•</span>
+                    <span style={{ color: '#cbd5e1' }}>পণ্য হাতে পেয়ে টাকা পরিশোধের সুবিধা</span>
+                </div>
+            </div>
+
+            <div className="lp-container">
+                {/* Breadcrumb Navigation */}
+                <nav aria-label="Breadcrumb" className="lp-breadcrumb">
+                    <ol>
+                        <li><Link href="/" className="hover:text-primary transition-colors">Home</Link></li>
+                        <li aria-hidden="true">/</li>
+                        <li><Link href="/catalog" className="hover:text-primary transition-colors">Shop</Link></li>
+                        {product.category && (
+                            <>
+                                <li aria-hidden="true">/</li>
+                                <li>
+                                    <Link href={getCategoryRelativeUrl(product.category)} className="hover:text-primary transition-colors">
+                                        {product.category.name}
+                                    </Link>
+                                </li>
+                            </>
+                        )}
+                        <li aria-hidden="true">/</li>
+                        <li aria-current="page" style={{ color: '#0f172a', fontWeight: 600 }}>{product.name}</li>
+                    </ol>
+                </nav>
+
+                {/* HERO SECTION: Sticky Gallery + Conversion Configurator */}
+                <section className="lp-hero">
+                    {/* Gallery Column */}
+                    <div className="lp-gallery">
+                        <div className="lp-main-image-wrap">
+                            {hasDiscount && (
+                                <div className="lp-discount-badge">
+                                    {discountPercent > 0 ? `-${discountPercent}% OFF` : `Save ৳${saveAmount}`}
                                 </div>
-                                {gallery.length > 1 && (
-                                    <div className="flex flex-wrap gap-2.5 pt-1">
-                                        {gallery.map((image, index) => (
-                                            <button
-                                                key={image + index}
-                                                type="button"
-                                                aria-label={`Show image ${index + 1}`}
-                                                aria-current={index === activeImage}
-                                                onClick={() => setActiveImage(index)}
-                                                className={`w-16 h-16 sm:w-20 sm:h-20 overflow-hidden rounded-md border-2 transition-all ${
-                                                    index === activeImage ? 'border-primary shadow-sm' : 'border-light-white opacity-70 hover:opacity-100'
-                                                }`}
-                                            >
-                                                <img
-                                                    src={image}
-                                                    alt=""
-                                                    width="80"
-                                                    height="80"
-                                                    className="h-full w-full object-cover"
-                                                    onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
-                                                />
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
+                            )}
+                            <img
+                                src={gallery[Math.min(activeImage, gallery.length - 1)]}
+                                alt={product.name}
+                                width="640"
+                                height="640"
+                                className="lp-main-image"
+                                onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
+                            />
                         </div>
 
-                        {/* Product Details Section (7 Columns) */}
-                        <div className="relative col-span-full md:col-span-6 lg:col-span-7">
-                            <div>
-                                <h1 className="text-dark text-xl leading-snug font-medium md:text-2xl xl:text-[28px] xl:leading-[34px]">
-                                    {product.name}
-                                </h1>
-                                <h2 className="text-primary animate-text-blink mt-2 font-semibold uppercase text-xs md:text-sm tracking-wide">
-                                    Available online and in-store
-                                </h2>
-                                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                                    <div className="flex items-center gap-3">
-                                        <p className="text-sm text-gray">
-                                            <span>Brand : </span>
-                                            <span className="font-semibold text-primary">{brandName}</span>
-                                        </p>
-                                        {product.productCode && (
-                                            <>
-                                                <span className="text-light-ash">|</span>
-                                                <p className="text-sm text-gray">
-                                                    <span>SKU : </span>
-                                                    <span className="font-semibold text-primary">{product.productCode}</span>
-                                                </p>
-                                            </>
-                                        )}
-                                    </div>
+                        {gallery.length > 1 && (
+                            <div className="lp-thumbs">
+                                {gallery.map((image, index) => (
+                                    <button
+                                        key={image + index}
+                                        type="button"
+                                        aria-label={`Show image ${index + 1}`}
+                                        aria-current={index === activeImage}
+                                        onClick={() => setActiveImage(index)}
+                                        className={`lp-thumb-btn ${index === activeImage ? 'active' : ''}`}
+                                    >
+                                        <img
+                                            src={image}
+                                            alt=""
+                                            width="80"
+                                            height="80"
+                                            onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
+                                        />
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Product Configurator Column */}
+                    <div className="lp-info">
+                        {/* Category, Brand, Title & Rating */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                            <div className="lp-meta-row">
+                                <span className="lp-brand-pill">{brandName}</span>
+                                {product.productCode && (
+                                    <span className="lp-sku">SKU: {product.productCode}</span>
+                                )}
+                                <span className={`lp-stock-pill ${displayVariant?.inStock ?? product.inStock ? '' : 'out'}`}>
+                                    <span className="lp-stock-dot" />
+                                    {displayVariant?.inStock ?? product.inStock
+                                        ? `স্টকে আছে (${displayVariant?.stockQuantity ?? product.stockQuantity})`
+                                        : 'স্টক আউট'}
+                                </span>
+                            </div>
+
+                            <h1 className="lp-title">{product.name}</h1>
+
+                            {(product.rating?.count > 0 || reviewList.length > 0) && (
+                                <div>
+                                    <RatingStars average={product.rating?.average || 5} count={product.rating?.count || reviewList.length} />
                                 </div>
-                            </div>
+                            )}
+                        </div>
 
-                            {/* Price Block */}
-                            <div className="pt-3 border-t border-light-ash mt-3 sm:flex items-center lg:items-start justify-between">
-                                <ul className="border-l-[6px] border-success px-3 flex items-center gap-4">
-                                    <li>
-                                        <p className="flex items-center font-semibold text-dark text-3xl xl:text-4xl">
-                                            <span className="mr-1 text-2xl xl:text-3xl">৳</span> {effectivePrice}
-                                        </p>
-                                    </li>
-                                    {hasDiscount && (
-                                        <>
-                                            <li>
-                                                <p className="my-auto relative font-semibold flex items-center text-xl xl:text-2xl text-light-ash">
-                                                    <span className="mr-0.5 text-lg">৳</span>
-                                                    {comparePrice}
-                                                    <span className="absolute inset-0 w-full h-[2px] bg-danger transform rotate-[-6deg] top-1/2 -translate-y-1/2" />
-                                                </p>
-                                            </li>
-                                            <li>
-                                                <p className="bg-danger text-white px-2 text-xs sm:text-[13px] font-semibold flex items-center gap-1 rounded-md py-0.5">
-                                                    <span className="font-medium text-[11px] sm:text-xs">Save</span>
-                                                    <span className="text-xs font-medium">৳</span>
-                                                    <span>{saveAmount}</span>
-                                                </p>
-                                            </li>
-                                        </>
-                                    )}
-                                </ul>
+                        {/* Price Card */}
+                        <div className="lp-price-card">
+                            <div className="lp-price-group">
+                                <span className="lp-price-current">৳{effectivePrice}</span>
+                                {hasDiscount && (
+                                    <span className="lp-price-compare">৳{comparePrice}</span>
+                                )}
                             </div>
+                            {hasDiscount && (
+                                <span className="lp-save-pill">
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+                                        <line x1="7" y1="7" x2="7.01" y2="7" />
+                                    </svg>
+                                    <span>সাশ্রয় ৳{saveAmount}</span>
+                                </span>
+                            )}
+                        </div>
 
-                            {/* Stock Indicator */}
-                            <div className="my-3 space-y-2">
-                                <p className="text-sm">
-                                    <span className="text-gray">Stock : </span>
-                                    <span className={`font-semibold ${selectedVariant?.inStock ?? product.inStock ? 'text-success' : 'text-danger'}`}>
-                                        {selectedVariant?.inStock ?? product.inStock
-                                            ? `In Stock (${selectedVariant?.stockQuantity ?? product.stockQuantity} available)`
-                                            : 'Currently Out of Stock'}
-                                    </span>
-                                </p>
+                        {/* Product Description (Shown at the top in Hero) */}
+                        {product.description && (
+                            <div className="lp-desc-box">
+                                <ProductDescription description={product.description} />
                             </div>
+                        )}
 
-                            {/* Variant Pickers (Size, Color, etc.) */}
-                            {axes.map((axis) => {
-                                const isSize = axis.name.toLowerCase() === 'size';
-                                const isColor = axis.name.toLowerCase() === 'color' || axis.name.toLowerCase() === 'colour';
+                        {/* Hero Quick CTA */}
+                        <div className="lp-cta-row">
+                            <button
+                                type="button"
+                                onClick={() => document.getElementById('variant-selector')?.scrollIntoView({ behavior: 'smooth' })}
+                                className="lp-cta-btn"
+                            >
+                                <span>{selectionCtaText}</span>
+                                <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+                                </svg>
+                            </button>
+                            <span className="lp-no-advance-badge">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ color: '#059669', flexShrink: 0 }}>
+                                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                                    <path d="m9 12 2 2 4-4" />
+                                </svg>
+                                <span>অগ্রিম পেমেন্ট ছাড়াই অর্ডার করুন</span>
+                            </span>
+                        </div>
+
+                        {/* Micro Trust Strip */}
+                        <div className="lp-trust-grid">
+                            <div className="lp-trust-card">
+                                <svg width="20" height="20" style={{ color: 'var(--color-primary, #045e40)' }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
+                                </svg>
+                                <span>ক্যাশ অন ডেলিভারি</span>
+                            </div>
+                            <div className="lp-trust-card">
+                                <svg width="20" height="20" style={{ color: 'var(--color-primary, #045e40)' }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                                </svg>
+                                <span>পণ্য দেখে পেমেন্ট</span>
+                            </div>
+                            <div className="lp-trust-card">
+                                <svg width="20" height="20" style={{ color: 'var(--color-primary, #045e40)' }} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                                </svg>
+                                <span>দ্রুত ডেলিভারি</span>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                {/* =========================================================================
+                    COLOR SELECTION CARDS SECTION (UNDER GALLERY & DESCRIPTION)
+                    ========================================================================= */}
+                <section id="variant-selector" className="scroll-mt-8 lp-cards-section">
+                    <div className="lp-cards-header">
+                        <div>
+                            <h2 style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a', margin: 0 }}>
+                                {selectionHeadingText}
+                            </h2>
+                            <p style={{ fontSize: '13px', color: '#64748b', margin: '4px 0 0' }}>
+                                {selectionSubtitleText}
+                            </p>
+                        </div>
+                        {totalQuantity > 0 && (
+                            <div className="lp-selected-summary-pill">
+                                <span className="lp-selected-summary-count">
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--color-primary, #045e40)' }}>
+                                        <path d="M20 6L9 17l-5-5" />
+                                    </svg>
+                                    <span>{totalQuantity} পিস সিলেক্টেড</span>
+                                </span>
+                                <span className="lp-selected-summary-divider" aria-hidden="true" />
+                                <span className="lp-selected-summary-total">৳{subtotal}</span>
+                            </div>
+                        )}
+                    </div>
+
+                    {hasVariants && colorAxis ? (
+                        <div className="lp-cards-grid">
+                            {colorAxis.values.map((option, colorIdx) => {
+                                const colorLabel = String(option.label);
+                                const colorLower = colorLabel.toLowerCase();
+                                const colorVariants = variants.filter(
+                                    (v) => getVariantAttributeValue(v, 'Color')?.toLowerCase() === colorLower
+                                );
+                                const hasStock = colorVariants.some((v) => v.inStock || v.purchasable);
+
+                                const hasSizesForColor = Boolean(sizeAxis) && colorVariants.some(
+                                    (v) => Boolean(getVariantAttributeValue(v, 'Size'))
+                                );
+
+                                // Determine active variant for this card
+                                const checkedVariantForColor = colorVariants.find(
+                                    (v) => (selectedQuantities[String(v.id)] || 0) > 0
+                                );
+                                const selectedSizeId =
+                                    (checkedVariantForColor ? String(checkedVariantForColor.id) : null) ??
+                                    colorCardVariantId[colorLower] ??
+                                    '';
+                                const activeVariant = hasSizesForColor
+                                    ? (selectedSizeId ? colorVariants.find((v) => String(v.id) === selectedSizeId) ?? null : null)
+                                    : (checkedVariantForColor ?? colorVariants.find((v) => v.inStock || v.purchasable) ?? colorVariants[0] ?? null);
+
+                                const qty = activeVariant ? (selectedQuantities[String(activeVariant.id)] || 0) : 0;
+                                const isChecked = qty > 0;
+                                const maxStock = activeVariant?.stockQuantity || Infinity;
+                                const cardImage =
+                                    activeVariant?.image ||
+                                    colorVariants.find((v) => v.image)?.image ||
+                                    gallery[colorIdx % gallery.length] ||
+                                    PLACEHOLDER_IMAGE;
 
                                 return (
-                                    <div key={axis.name} className="mt-4">
-                                        <h3 className="text-dark font-medium text-sm mb-1.5 capitalize">
-                                            {axis.name} : <span className="font-semibold text-primary">{selection[axis.name]}</span>
-                                        </h3>
-                                        <div className="flex flex-wrap gap-2.5">
-                                            {axis.values.map((option) => {
-                                                const isSelected = String(selection[axis.name] ?? '').toLowerCase() === String(option.label).toLowerCase();
+                                    <div
+                                        key={colorLabel}
+                                        className={`lp-product-card ${!hasStock ? 'disabled' : isChecked ? 'checked' : ''}`}
+                                    >
+                                        {/* Card Top Bar with Checkbox + Color Name */}
+                                        <label
+                                            className="lp-card-top"
+                                            style={{ cursor: hasStock ? 'pointer' : 'not-allowed' }}
+                                        >
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={isChecked}
+                                                    disabled={!hasStock}
+                                                    onChange={() => toggleColorCheckbox(colorLabel, gallery)}
+                                                    className="sr-only"
+                                                />
+                                                <span aria-hidden="true" className={`lp-checkbox-box ${isChecked ? 'checked' : ''}`}>
+                                                    {isChecked && (
+                                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5 13l4 4L19 7" />
+</svg>
+                                                    )}
+                                                </span>
+                                                {option.hex && (
+                                                    <span className="lp-swatch" style={{ backgroundColor: option.hex }} />
+                                                )}
+                                                <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                    {colorLabel}
+                                                </span>
+                                            </div>
+                                            <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--color-primary, #045e40)', flexShrink: 0 }}>
+                                                ৳{activeVariant?.price ?? effectivePrice}
+                                            </span>
+                                        </label>
 
-                                                const available = variants.some((variant) => {
-                                                    const vVal = getVariantAttributeValue(variant, axis.name);
-                                                    if (vVal === null || vVal.toLowerCase() !== String(option.label).toLowerCase()) return false;
-                                                    if (isSelected) return true;
+                                        {/* Single Color Image */}
+                                        <div
+                                            className="lp-card-img-wrap"
+                                            onClick={() => hasStock && toggleColorCheckbox(colorLabel, gallery)}
+                                        >
+                                            <img
+                                                src={cardImage}
+                                                alt={`${product.name} - ${colorLabel}`}
+                                                className="lp-card-img"
+                                                onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
+                                            />
+                                            {!hasStock && (
+                                                <div style={{ position: 'absolute', inset: 0, backgroundColor: 'rgba(255,255,255,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                                    <span style={{ backgroundColor: '#dc2626', color: '#fff', fontSize: '11px', fontWeight: 700, padding: '4px 10px', borderRadius: '9999px' }}>
+                                                        স্টক শেষ
+                                                    </span>
+                                                </div>
+                                            )}
+                                        </div>
 
-                                                    return Object.entries(selection).every(([name, chosen]) => {
-                                                        if (name.toLowerCase() === axis.name.toLowerCase()) return true;
-                                                        const otherVal = getVariantAttributeValue(variant, name);
-                                                        return otherVal !== null && otherVal.toLowerCase() === String(chosen).toLowerCase();
-                                                    });
-                                                });
-
-                                                if (isSize) {
-                                                    return (
+                                        {/* Card Controls: Custom Size Dropdown + (- / +) Stepper */}
+                                        <div className="lp-card-body">
+                                            <div className="lp-card-controls">
+                                                {hasSizesForColor && (
+                                                    <div className="lp-dropdown" data-lp-dropdown>
                                                         <button
-                                                            key={String(option.label)}
                                                             type="button"
-                                                            disabled={!available}
-                                                            onClick={() => handleSelect(axis.name, option.label)}
-                                                            aria-label={`select-size-${option.label}`}
-                                                            className={`h-9 min-w-[48px] rounded-md px-3 text-sm font-semibold uppercase transition-all cursor-pointer ${
-                                                                isSelected
-                                                                    ? 'bg-primary border-2 border-primary text-white shadow-sm'
-                                                                    : available
-                                                                        ? 'border-2 border-slate-300 text-slate-700 hover:border-primary hover:text-primary hover:bg-primary/5'
-                                                                        : 'border-2 border-light-ash text-light-ash cursor-not-allowed line-through'
-                                                            }`}
+                                                            aria-label={`${colorLabel} size`}
+                                                            aria-expanded={openSizeMenuColor === colorLower}
+                                                            disabled={!hasStock}
+                                                            onClick={() =>
+                                                                setOpenSizeMenuColor((prev) => (prev === colorLower ? null : colorLower))
+                                                            }
+                                                            className={`lp-dropdown-trigger ${openSizeMenuColor === colorLower ? 'open' : ''}`}
                                                         >
-                                                            {option.label}
+                                                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: activeVariant ? '16px' : '11.5px', letterSpacing: activeVariant ? '0.03em' : '0.01em', color: activeVariant ? '#0f172a' : '#64748b' }}>
+                                                                {activeVariant
+                                                                    ? (getVariantAttributeValue(activeVariant, 'Size') || activeVariant?.name || 'SIZE').toUpperCase()
+                                                                    : 'SELECT SIZE'}
+                                                            </span>
+                                                            <svg
+                                                                width="14"
+                                                                height="14"
+                                                                viewBox="0 0 20 20"
+                                                                fill="currentColor"
+                                                                style={{
+                                                                    flexShrink: 0,
+                                                                    color: '#64748b',
+                                                                    transition: 'transform 0.15s ease',
+                                                                    transform: openSizeMenuColor === colorLower ? 'rotate(180deg)' : 'rotate(0deg)',
+                                                                }}
+                                                            >
+                                                                <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
+                                                            </svg>
                                                         </button>
-                                                    );
-                                                }
 
-                                                if (isColor && option.hex) {
-                                                    const isLightColor = option.hex.toUpperCase() === '#FFFFFF' || option.hex.toUpperCase() === '#FFF' || option.hex.toUpperCase() === '#F5F5DC';
-                                                    return (
-                                                        <button
-                                                            key={String(option.label)}
-                                                            type="button"
-                                                            disabled={!available}
-                                                            onClick={() => handleSelect(axis.name, option.label)}
-                                                            aria-label={`select-color-${option.label}`}
-                                                            className={`relative w-9 h-9 rounded-full transition-all flex items-center justify-center cursor-pointer shadow-xs ${
-                                                                isSelected
-                                                                    ? 'border-2 border-primary ring-2 ring-primary ring-offset-2 scale-105'
-                                                                    : 'border-2 border-slate-300 hover:border-slate-400'
-                                                            } ${!available ? 'opacity-40 cursor-not-allowed' : ''}`}
-                                                            style={{ backgroundColor: option.hex }}
-                                                            title={String(option.label)}
-                                                        >
-                                                            {isSelected && (
-                                                                <svg
-                                                                    className={`w-4 h-4 ${isLightColor ? 'text-slate-900' : 'text-white'}`}
-                                                                    fill="none"
-                                                                    viewBox="0 0 24 24"
-                                                                    stroke="currentColor"
-                                                                    strokeWidth="3"
-                                                                >
-                                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                                                                </svg>
-                                                            )}
-                                                        </button>
-                                                    );
-                                                }
+                                                        {openSizeMenuColor === colorLower && (
+                                                            <div role="listbox" aria-label={`${colorLabel} sizes`} className="lp-dropdown-menu">
+                                                                {colorVariants.map((variant) => {
+                                                                    const sizeLabel = (getVariantAttributeValue(variant, 'Size') || variant.name || 'Standard').toUpperCase();
+                                                                    const vAvail = variant.inStock || variant.purchasable;
+                                                                    const isOptSelected = String(variant.id) === selectedSizeId;
+                                                                    return (
+                                                                        <button
+                                                                            key={variant.id}
+                                                                            type="button"
+                                                                            role="option"
+                                                                            aria-selected={isOptSelected}
+                                                                            disabled={!vAvail}
+                                                                            onClick={() => {
+                                                                                handleColorCardSizeChange(colorLabel, String(variant.id));
+                                                                                setOpenSizeMenuColor(null);
+                                                                            }}
+                                                                            className={`lp-dropdown-item ${isOptSelected ? 'selected' : ''}`}
+                                                                        >
+                                                                            <span>{sizeLabel}</span>
+                                                                            {!vAvail ? (
+                                                                                <span style={{ fontSize: '10px', color: '#dc2626', textTransform: 'none' }}>শেষ</span>
+                                                                            ) : isOptSelected ? (
+                                                                                <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor">
+                                                                                    <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                                                                                </svg>
+                                                                            ) : null}
+                                                                        </button>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
 
-                                                return (
+                                                <div className="lp-stepper">
                                                     <button
-                                                        key={String(option.label)}
                                                         type="button"
-                                                        disabled={!available}
-                                                        onClick={() => handleSelect(axis.name, option.label)}
-                                                        className={`rounded-md border px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer ${
-                                                            isSelected
-                                                                ? 'border-primary bg-primary text-white shadow-xs'
-                                                                : available
-                                                                    ? 'border-slate-300 text-dark hover:border-primary hover:text-primary'
-                                                                    : 'border-light-ash text-light-ash cursor-not-allowed line-through'
-                                                        }`}
+                                                        aria-label={`Decrease ${colorLabel}`}
+                                                        disabled={!hasStock || qty <= 0}
+                                                        onClick={() => activeVariant && updateVariantQuantity(activeVariant, -1)}
                                                     >
-                                                        {option.label}
+                                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                                                            <path d="M5 12h14" />
+                                                        </svg>
                                                     </button>
-                                                );
-                                            })}
+                                                    <span>{qty}</span>
+                                                    <button
+                                                        type="button"
+                                                        aria-label={`Increase ${colorLabel}`}
+                                                        disabled={!hasStock || qty >= maxStock}
+                                                        onClick={() => {
+                                                            if (hasSizesForColor && !activeVariant) {
+                                                                toast.error('দয়া করে প্রথমে সাইজ সিলেক্ট করুন');
+                                                                setOpenSizeMenuColor(colorLower);
+                                                                return;
+                                                            }
+                                                            if (activeVariant) updateVariantQuantity(activeVariant, 1);
+                                                        }}
+                                                    >
+                                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                                                            <path d="M12 5v14M5 12h14" />
+                                                        </svg>
+                                                    </button>
+                                                </div>
+                                            </div>
                                         </div>
                                     </div>
                                 );
                             })}
+                        </div>
+                    ) : hasVariants ? (
+                        /* Single-Axis Variant Cards */
+                        <div className="lp-cards-grid">
+                            {variants.map((variant, idx) => {
+                                const label =
+                                    (axes[0] ? getVariantAttributeValue(variant, axes[0].name) : null) ||
+                                    variant.name ||
+                                    'Standard';
+                                const colorHex = variant.color?.code || null;
+                                const qty = selectedQuantities[String(variant.id)] || 0;
+                                const isChecked = qty > 0;
+                                const available = variant.inStock || variant.purchasable;
+                                const maxStock = variant.stockQuantity || Infinity;
+                                const cardImage = variant.image || gallery[idx % gallery.length] || PLACEHOLDER_IMAGE;
 
-                            {/* Quantity Stepper */}
-                            <div className="mt-5 flex items-center gap-3 text-base">
-                                <h3 className="font-medium text-dark">Quantity :</h3>
-                                <div
-                                    style={{ height: '40px', width: '130px' }}
-                                    className="border-primary text-primary flex h-10 w-32 items-center justify-around rounded border-2"
-                                >
-                                    <button
-                                        type="button"
-                                        aria-label="decrease quantity"
-                                        disabled={quantity <= 1}
-                                        onClick={() => handleQuantityChange('decrease')}
-                                        className="disabled:text-light-ash p-2 font-semibold hover:opacity-80 transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                                return (
+                                    <div
+                                        key={variant.id}
+                                        className={`lp-product-card ${!available ? 'disabled' : isChecked ? 'checked' : ''}`}
                                     >
-                                        <svg width="11" height="4" viewBox="0 0 11 4" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                                            <path d="M10.958 0.456468V3.99647H0.367982V0.456468H10.958Z" />
-                                        </svg>
-                                    </button>
-                                    <p className="text-base font-semibold text-dark select-none">{quantity}</p>
-                                    <button
-                                        type="button"
-                                        aria-label="increase quantity"
-                                        disabled={quantity >= (selectedVariant?.stockQuantity || Infinity)}
-                                        onClick={() => handleQuantityChange('increase')}
-                                        className="disabled:text-light-ash p-2 font-semibold hover:opacity-80 transition-opacity cursor-pointer disabled:cursor-not-allowed"
-                                    >
-                                        <svg width="13" height="13" viewBox="0 0 13 13" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
-                                            <path d="M8.00675 0.256467V12.6645H5.29475V0.256467H8.00675ZM12.5907 5.20047V7.69647H0.686747V5.20047H12.5907Z" />
-                                        </svg>
-                                    </button>
-                                </div>
-                            </div>
+                                        <label className="lp-card-top" style={{ cursor: available ? 'pointer' : 'not-allowed' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={isChecked}
+                                                    disabled={!available}
+                                                    onChange={() => toggleVariantSelection(variant, gallery)}
+                                                    className="sr-only"
+                                                />
+                                                <span aria-hidden="true" className={`lp-checkbox-box ${isChecked ? 'checked' : ''}`}>
+                                                    {isChecked && (
+                                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5 13l4 4L19 7" />
+</svg>
+                                                    )}
+                                                </span>
+                                                {colorHex && <span className="lp-swatch" style={{ backgroundColor: colorHex }} />}
+                                                <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                    {label}
+                                                </span>
+                                            </div>
+                                            <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--color-primary, #045e40)', flexShrink: 0 }}>
+                                                ৳{variant.price}
+                                            </span>
+                                        </label>
 
-                            {/* Action Button - Direct Landing Order */}
-                            <div className="pt-4 pb-2">
+                                        <div
+                                            className="lp-card-img-wrap"
+                                            onClick={() => available && toggleVariantSelection(variant, gallery)}
+                                        >
+                                            <img
+                                                src={cardImage}
+                                                alt={`${product.name} - ${label}`}
+                                                className="lp-card-img"
+                                                onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
+                                            />
+                                        </div>
+
+                                        <div className="lp-card-body">
+                                            <div className="lp-card-controls">
+                                                <span style={{ fontSize: '12px', fontWeight: 600, color: available ? '#047857' : '#dc2626' }}>
+                                                    {available ? 'স্টকে আছে' : 'স্টক শেষ'}
+                                                </span>
+                                                <div className="lp-stepper">
+                                                    <button
+                                                        type="button"
+                                                        aria-label={`Decrease ${label}`}
+                                                        disabled={!available || qty <= 0}
+                                                        onClick={() => updateVariantQuantity(variant, -1)}
+                                                    >
+                                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                                                            <path d="M5 12h14" />
+                                                        </svg>
+                                                    </button>
+                                                    <span>{qty}</span>
+                                                    <button
+                                                        type="button"
+                                                        aria-label={`Increase ${label}`}
+                                                        disabled={!available || qty >= maxStock}
+                                                        onClick={() => updateVariantQuantity(variant, 1)}
+                                                    >
+                                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                                                            <path d="M12 5v14M5 12h14" />
+                                                        </svg>
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    ) : (
+                        /* Fallback Single Product Card */
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px', borderRadius: '12px', border: '1px solid #e2e8f0', backgroundColor: '#f8fafc' }}>
+                            <span style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a' }}>{product.name}</span>
+                            <div className="lp-stepper" style={{ flex: 'none', width: '124px' }}>
                                 <button
                                     type="button"
-                                    onClick={scrollToOrderForm}
-                                    className="bg-primary hover:bg-dark-primary text-white w-full rounded-lg py-3.5 px-6 font-bold text-base sm:text-lg uppercase tracking-wider transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                                    aria-label="decrease quantity"
+                                    disabled={singleQuantity <= 1}
+                                    onClick={() => handleSingleQuantityChange('decrease')}
                                 >
-                                    <span>⚡ সরাসরি ক্যাশ অন ডেলিভারিতে অর্ডার করুন</span>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                                        <path d="M5 12h14" />
+                                    </svg>
+                                </button>
+                                <span>{singleQuantity}</span>
+                                <button
+                                    type="button"
+                                    aria-label="increase quantity"
+                                    disabled={singleQuantity >= (product.defaultVariant?.stockQuantity || product.stockQuantity || Infinity)}
+                                    onClick={() => handleSingleQuantityChange('increase')}
+                                >
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+                                        <path d="M12 5v14M5 12h14" />
+                                    </svg>
                                 </button>
                             </div>
-
-                            {/* Conversion Trust Highlights */}
-                            <div className="mt-3 pt-3 border-t landing-divider grid grid-cols-3 gap-2 text-center">
-                                <div className="flex flex-col items-center justify-center p-2 rounded-lg bg-gray-50/80 border landing-subdivider">
-                                    <span className="text-base sm:text-lg">🚚</span>
-                                    <span className="text-[11px] sm:text-xs font-semibold text-dark mt-0.5">ক্যাশ অন ডেলিভারি</span>
-                                </div>
-                                <div className="flex flex-col items-center justify-center p-2 rounded-lg bg-gray-50/80 border landing-subdivider">
-                                    <span className="text-base sm:text-lg">🛡️</span>
-                                    <span className="text-[11px] sm:text-xs font-semibold text-dark mt-0.5">পণ্য দেখে পেমেন্ট</span>
-                                </div>
-                                <div className="flex flex-col items-center justify-center p-2 rounded-lg bg-gray-50/80 border landing-subdivider">
-                                    <span className="text-base sm:text-lg">⚡</span>
-                                    <span className="text-[11px] sm:text-xs font-semibold text-dark mt-0.5">সারাদেশে দ্রুত ডেলিভারি</span>
-                                </div>
-                            </div>
                         </div>
-                    </div>
+                    )}
 
-                    {/* =========================================================================
-                        LANDING PAGE ENHANCEMENT: DIRECT 1-PAGE CHECKOUT ORDER FORM
-                        ========================================================================= */}
-                    <section
-                        id="order-form"
-                        className="scroll-mt-20 landing-order-section p-5 sm:p-7 md:p-8 overflow-hidden w-full max-w-full"
-                    >
+                    {/* Live Selection Tray & Free Delivery Progress + Order CTA */}
+                    {hasVariants && selectedItems.length > 0 && (
+                        <div className="lp-selection-tray">
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '15px', fontWeight: 600, color: '#0f172a' }}>
+                                <span>সিলেক্ট করা আইটেম ({totalQuantity} পিস)</span>
+                                <span style={{ color: 'var(--color-primary, #045e40)', fontSize: '18px', fontWeight: 700 }}>মোট: ৳{subtotal}</span>
+                            </div>
+                            <div className="lp-selection-chips">
+                                {selectedItems.map(({ variant, quantity: itemQty }) => {
+                                    const cName = getVariantAttributeValue(variant, 'Color');
+                                    const sName = getVariantAttributeValue(variant, 'Size')?.toUpperCase();
+                                    const label = [cName, sName].filter(Boolean).join(' / ') || variant.name || 'Standard';
+                                    return (
+                                        <span key={variant.id} className="lp-chip">
+                                            <span>{label} × {itemQty}</span>
+                                            <button
+                                                type="button"
+                                                aria-label={`Remove ${label}`}
+                                                onClick={() => updateVariantQuantity(variant, -itemQty)}
+                                                style={{ background: 'none', border: 'none', color: '#64748b', fontSize: '16px', fontWeight: 600, cursor: 'pointer', padding: '0 2px', lineHeight: 1 }}
+                                            >
+                                                ×
+                                            </button>
+                                        </span>
+                                    );
+                                })}
+                            </div>
+                            {( !chargeShipping || activeZoneFreeThreshold !== null ) && (
+                                <div>
+                                    <div className="lp-progress-track">
+                                        <div
+                                            className={`lp-progress-fill ${isFreeShipping ? 'done' : ''}`}
+                                            style={{ width: `${freeShippingProgress}%` }}
+                                        />
+                                    </div>
+                                    {!isFreeDeliveryEligible && activeZoneFreeThreshold !== null ? (
+                                        <p style={{ fontSize: '13.5px', lineHeight: 1.35, color: '#334155', marginTop: '5px', marginBottom: 0 }}>
+                                            আরও <strong style={{ color: '#0f172a' }}>৳{Math.max(0, activeZoneFreeThreshold - subtotal)}</strong> টাকার পণ্য যোগ করলে <strong style={{ color: '#047857' }}>ফ্রি ডেলিভারি</strong> পাবেন
+                                        </p>
+                                    ) : (
+                                        <p style={{ fontSize: '13.5px', lineHeight: 1.35, color: '#047857', fontWeight: 600, marginTop: '5px', marginBottom: 0 }}>
+                                            ✓ আপনি ফ্রি ডেলিভারি পাচ্ছেন — ডেলিভারি চার্জ ৳০!
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    <div className="lp-cta-row" style={{ justifyContent: 'center' }}>
+                        <button
+                            type="button"
+                            onClick={scrollToOrderForm}
+                            className="lp-cta-btn"
+                        >
+                            <span>অর্ডার কনফার্ম করতে নিচে যান</span>
+                            <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M19 14l-7 7m0 0l-7-7m7 7V3" />
+                            </svg>
+                        </button>
+                    </div>
+                </section>
+
+                {/* =========================================================================
+                    LANDING PAGE ENHANCEMENT: DIRECT 1-PAGE CHECKOUT ORDER FORM
+                    ========================================================================= */}
+                <section
+                    id="order-form"
+                    className="scroll-mt-10 lp-checkout-card w-full"
+                >
                         {placedOrder ? (
                             /* Order Success State View */
                             <div className="text-center py-6 space-y-5">
@@ -728,7 +1252,18 @@ export default function ProductLandingPage() {
                                     <p><strong className="text-gray-900">কাস্টমার নাম:</strong> {customerName}</p>
                                     <p><strong className="text-gray-900">মোবাইল নাম্বার:</strong> {phoneNumber}</p>
                                     <p><strong className="text-gray-900">ডেলিভারি ঠিকানা:</strong> {address}</p>
-                                    <p><strong className="text-gray-900">অর্ডারকৃত পণ্য:</strong> {product.name} {selectedVariant?.name ? `(${selectedVariant.name})` : ''} × {quantity}</p>
+                                    <p>
+                                        <strong className="text-gray-900">অর্ডারকৃত পণ্য:</strong>{' '}
+                                        {product.name} —{' '}
+                                        {selectedItems
+                                            .map(({ variant, quantity: itemQty }) => {
+                                                const cName = getVariantAttributeValue(variant, 'Color');
+                                                const sName = getVariantAttributeValue(variant, 'Size')?.toUpperCase();
+                                                const label = [cName, sName].filter(Boolean).join(' / ') || variant.name || 'Standard';
+                                                return `${label} × ${itemQty}`;
+                                            })
+                                            .join(', ')}
+                                    </p>
                                     <p><strong className="text-gray-900">মোট প্রদেয় টাকা:</strong> <span className="font-bold text-primary text-base">৳ {grandTotal.toFixed(2)}</span> (ক্যাশ অন ডেলিভারি)</p>
                                 </div>
 
@@ -741,7 +1276,7 @@ export default function ProductLandingPage() {
                                         type="button"
                                         onClick={() => {
                                              setPlacedOrder(null);
-                                             setQuantity(1);
+                                             setSingleQuantity(1);
                                         }}
                                         className="bg-primary hover:bg-dark-primary text-white rounded-md px-6 py-2.5 text-sm font-semibold transition-colors cursor-pointer"
                                     >
@@ -767,14 +1302,20 @@ export default function ProductLandingPage() {
                                     </p>
 
                                     {/* Promotional Free Shipping Notice */}
-                                    <div className="mt-3.5 inline-flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm font-medium px-4 py-1.5 rounded-full">
-                                        <span>🎁 ৩ টি বা তার বেশি অর্ডার করলেই সারাদেশে ডেলিভারি চার্জ সম্পূর্ণ ফ্রি!</span>
-                                    </div>
+                                    {(!chargeShipping || activeZoneFreeThreshold !== null) && (
+                                        <div className="lp-free-ship-banner">
+                                            <span>
+                                                {!chargeShipping
+                                                    ? '🎁 সারাদেশে ডেলিভারি চার্জ সম্পূর্ণ ফ্রি!'
+                                                    : `🎁 ৳${activeZoneFreeThreshold}+ অর্ডার করলেই সারাদেশে ডেলিভারি চার্জ সম্পূর্ণ ফ্রি!`}
+                                            </span>
+                                        </div>
+                                    )}
                                 </div>
 
-                                <form onSubmit={handleDirectOrder} className="grid grid-cols-1 md:grid-cols-12 gap-6 md:gap-8 w-full min-w-0 max-w-full">
+                                <form onSubmit={handleDirectOrder} className="lp-checkout-grid w-full min-w-0">
                                     {/* Billing & Shipping Details (7 cols) */}
-                                    <div className="md:col-span-7 space-y-4 min-w-0 w-full">
+                                    <div className="space-y-4 min-w-0 w-full">
                                         <h3 className="font-bold text-dark text-base border-b landing-divider pb-2.5 flex items-center gap-2">
                                             <span>১. আপনার ডেলিভারি তথ্য</span>
                                         </h3>
@@ -845,7 +1386,10 @@ export default function ProductLandingPage() {
                                             </label>
                                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                                 <label
-                                                    onClick={() => setShippingZone('inside_dhaka')}
+                                                    onClick={() => {
+                                                        hasUserPickedZoneRef.current = true;
+                                                        setShippingZone('inside_dhaka');
+                                                    }}
                                                     className={`flex items-center gap-3 landing-radio-card ${
                                                         shippingZone === 'inside_dhaka' ? 'selected' : ''
                                                     }`}
@@ -855,19 +1399,27 @@ export default function ProductLandingPage() {
                                                         name="shipping_zone"
                                                         value="inside_dhaka"
                                                         checked={shippingZone === 'inside_dhaka'}
-                                                        onChange={() => setShippingZone('inside_dhaka')}
+                                                        onChange={() => {
+                                                            hasUserPickedZoneRef.current = true;
+                                                            setShippingZone('inside_dhaka');
+                                                        }}
                                                         className="w-4 h-4 text-primary accent-primary cursor-pointer shrink-0"
                                                     />
                                                     <div className="flex-1 min-w-0 flex items-center justify-between">
                                                         <span className="font-semibold text-sm">ঢাকার ভিতরে</span>
                                                         <span className="text-xs font-semibold ml-2">
-                                                            {isFreeShipping ? <span className="text-emerald-600 font-bold">ফ্রি (৳ 0)</span> : '৳ 80.00'}
+                                                            {!chargeShipping || (insideDhakaFreeThreshold !== null && subtotal >= insideDhakaFreeThreshold && subtotal > 0)
+                                                                ? <span className="text-emerald-600 font-bold">ফ্রি (৳ 0)</span>
+                                                                : `৳ ${insideDhakaRate.toFixed(2)}`}
                                                         </span>
                                                     </div>
                                                 </label>
 
                                                 <label
-                                                    onClick={() => setShippingZone('outside_dhaka')}
+                                                    onClick={() => {
+                                                        hasUserPickedZoneRef.current = true;
+                                                        setShippingZone('outside_dhaka');
+                                                    }}
                                                     className={`flex items-center gap-3 landing-radio-card ${
                                                         shippingZone === 'outside_dhaka' ? 'selected' : ''
                                                     }`}
@@ -877,13 +1429,18 @@ export default function ProductLandingPage() {
                                                         name="shipping_zone"
                                                         value="outside_dhaka"
                                                         checked={shippingZone === 'outside_dhaka'}
-                                                        onChange={() => setShippingZone('outside_dhaka')}
+                                                        onChange={() => {
+                                                            hasUserPickedZoneRef.current = true;
+                                                            setShippingZone('outside_dhaka');
+                                                        }}
                                                         className="w-4 h-4 text-primary accent-primary cursor-pointer shrink-0"
                                                     />
                                                     <div className="flex-1 min-w-0 flex items-center justify-between">
                                                         <span className="font-semibold text-sm">ঢাকার বাহিরে</span>
                                                         <span className="text-xs font-semibold ml-2">
-                                                            {isFreeShipping ? <span className="text-emerald-600 font-bold">ফ্রি (৳ 0)</span> : '৳ 120.00'}
+                                                            {!chargeShipping || (outsideDhakaFreeThreshold !== null && subtotal >= outsideDhakaFreeThreshold && subtotal > 0)
+                                                                ? <span className="text-emerald-600 font-bold">ফ্রি (৳ 0)</span>
+                                                                : `৳ ${outsideDhakaRate.toFixed(2)}`}
                                                         </span>
                                                     </div>
                                                 </label>
@@ -892,12 +1449,12 @@ export default function ProductLandingPage() {
 
                                         <div>
                                             <label htmlFor="customer-notes" className="block text-sm font-semibold text-dark mb-1.5">
-                                                অর্ডার সম্পর্কিত বিশেষ নোট (ঐচ্ছিক)
+                                                মন্তব্য (ঐচ্ছিক)
                                             </label>
                                             <input
                                                 id="customer-notes"
                                                 type="text"
-                                                placeholder="যেমন: সাইজ বা কালার সংক্রান্ত বিশেষ নির্দেশনা"
+                                                placeholder="আপনার মন্তব্য লিখুন"
                                                 value={notes}
                                                 onChange={(e) => setNotes(e.target.value)}
                                                 className="landing-input"
@@ -906,58 +1463,99 @@ export default function ProductLandingPage() {
                                     </div>
 
                                     {/* Order Summary & Submit (5 cols) */}
-                                    <div className="md:col-span-5 flex flex-col justify-between landing-summary-card p-4 sm:p-5 min-w-0 w-full overflow-hidden">
+                                    <div className="flex flex-col justify-between landing-summary-card p-4 sm:p-5 min-w-0 w-full overflow-hidden">
                                         <div className="space-y-4 min-w-0 w-full">
-                                            <h3 className="font-bold text-dark text-base border-b landing-subdivider pb-2.5">
-                                                ২. অর্ডার সামারি
+                                            <h3 className="font-bold text-dark text-base border-b landing-subdivider pb-2.5 flex items-center justify-between">
+                                                <span>২. অর্ডার সামারি</span>
+                                                {totalQuantity > 0 && (
+                                                    <span className="text-xs font-semibold text-primary bg-primary/10 px-2 py-0.5 rounded-full">
+                                                        {totalQuantity} পিস
+                                                    </span>
+                                                )}
                                             </h3>
 
-                                            {/* Product Item Preview */}
-                                            <div className="flex gap-2.5 sm:gap-3 items-start border-b landing-subdivider pb-3 min-w-0 w-full">
-                                                <img
-                                                    src={gallery[activeImage] || PLACEHOLDER_IMAGE}
-                                                    alt={product.name}
-                                                    className="w-12 h-12 sm:w-14 sm:h-14 object-cover rounded-lg border border-gray-200 shrink-0 mt-0.5"
-                                                />
-                                                <div className="flex-1 min-w-0 pr-1">
-                                                    <h4 className="text-sm font-semibold text-dark leading-snug break-words" title={product.name}>
-                                                        {product.name}
-                                                    </h4>
-                                                    {selectedVariant?.name && (
-                                                        <p className="text-xs text-gray mt-0.5 break-words">ভ্যারিয়েন্ট: {selectedVariant.name}</p>
-                                                    )}
-                                                    <p className="text-xs font-semibold text-primary mt-1">৳ {effectivePrice} × {quantity}</p>
+                                            {/* Selected Items List */}
+                                            {selectedItems.length === 0 ? (
+                                                <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50 p-3 text-center space-y-2">
+                                                    <p className="text-xs font-medium text-amber-800">
+                                                        কোনো {selectionLabelBn} সিলেক্ট করা হয়নি।
+                                                    </p>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => document.getElementById('variant-selector')?.scrollIntoView({ behavior: 'smooth' })}
+                                                        className="text-xs font-bold text-primary underline cursor-pointer"
+                                                    >
+                                                        উপরে গিয়ে {selectionLabelBn} সিলেক্ট করুন
+                                                    </button>
                                                 </div>
-                                                <div className="text-right shrink-0 pl-1">
-                                                    <span className="text-sm sm:text-base font-bold text-dark whitespace-nowrap">৳ {subtotal}</span>
-                                                </div>
-                                            </div>
+                                            ) : (
+                                                <div className="space-y-3 border-b landing-subdivider pb-3">
+                                                    {selectedItems.map(({ variant, quantity: itemQty }) => {
+                                                        const cName = getVariantAttributeValue(variant, 'Color');
+                                                        const sName = getVariantAttributeValue(variant, 'Size')?.toUpperCase();
+                                                        const variantLabel = [cName, sName].filter(Boolean).join(' / ') || variant.name;
+                                                        const lineTotal = variant.price * itemQty;
+                                                        const maxStock = variant.stockQuantity || Infinity;
 
-                                            {/* Quantity Quick Selector inside Summary */}
-                                            <div className="flex items-center justify-between text-sm py-1">
-                                                <span className="text-gray font-medium">অর্ডারের পরিমাণ:</span>
-                                                <div className="flex items-center gap-2">
-                                                    <button
-                                                        type="button"
-                                                        aria-label="Decrease quantity"
-                                                        disabled={quantity <= 1}
-                                                        onClick={() => handleQuantityChange('decrease')}
-                                                        className="w-7 h-7 rounded-md border border-gray-200 bg-white flex items-center justify-center font-bold text-dark disabled:opacity-40 hover:border-gray-300 transition-colors shadow-xs"
-                                                    >
-                                                        -
-                                                    </button>
-                                                    <span className="w-6 text-center font-bold text-dark">{quantity}</span>
-                                                    <button
-                                                        type="button"
-                                                        aria-label="Increase quantity"
-                                                        disabled={quantity >= (selectedVariant?.stockQuantity || Infinity)}
-                                                        onClick={() => handleQuantityChange('increase')}
-                                                        className="w-7 h-7 rounded-md border border-gray-200 bg-white flex items-center justify-center font-bold text-dark disabled:opacity-40 hover:border-gray-300 transition-colors shadow-xs"
-                                                    >
-                                                        +
-                                                    </button>
+                                                        return (
+                                                            <div key={variant.id} className="flex gap-2.5 items-start min-w-0 w-full">
+                                                                <img
+                                                                    src={variant.image || gallery[activeImage] || PLACEHOLDER_IMAGE}
+                                                                    alt={product.name}
+                                                                    className="w-11 h-11 object-cover rounded-lg border border-gray-200 shrink-0 mt-0.5"
+                                                                />
+                                                                <div className="flex-1 min-w-0">
+                                                                    <h4 className="text-xs sm:text-sm font-semibold text-dark leading-snug break-words" title={product.name}>
+                                                                        {product.name}
+                                                                    </h4>
+                                                                    {variantLabel && (
+                                                                        <p className="text-xs text-gray mt-0.5">{variantLabel}</p>
+                                                                    )}
+                                                                    <div className="flex items-center gap-2 mt-1.5">
+                                                                        <span className="text-xs font-semibold text-primary">৳ {variant.price}</span>
+                                                                        <div className="inline-flex items-center border border-gray-200 rounded bg-white">
+                                                                            <button
+                                                                                type="button"
+                                                                                aria-label="Decrease quantity"
+                                                                                onClick={() => {
+                                                                                    if (hasVariants) {
+                                                                                        updateVariantQuantity(variant, -1);
+                                                                                    } else {
+                                                                                        handleSingleQuantityChange('decrease');
+                                                                                    }
+                                                                                }}
+                                                                                disabled={!hasVariants && singleQuantity <= 1}
+                                                                                className="w-6 h-6 flex items-center justify-center font-bold text-dark hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
+                                                                            >
+                                                                                -
+                                                                            </button>
+                                                                            <span className="w-5 text-center text-xs font-bold text-dark">{itemQty}</span>
+                                                                            <button
+                                                                                type="button"
+                                                                                aria-label="Increase quantity"
+                                                                                disabled={itemQty >= maxStock}
+                                                                                onClick={() => {
+                                                                                    if (hasVariants) {
+                                                                                        updateVariantQuantity(variant, 1);
+                                                                                    } else {
+                                                                                        handleSingleQuantityChange('increase');
+                                                                                    }
+                                                                                }}
+                                                                                className="w-6 h-6 flex items-center justify-center font-bold text-dark hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
+                                                                            >
+                                                                                +
+                                                                            </button>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                                <div className="text-right shrink-0 pl-1">
+                                                                    <span className="text-sm font-bold text-dark whitespace-nowrap">৳ {lineTotal}</span>
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
                                                 </div>
-                                            </div>
+                                            )}
 
                                             {/* Cost Breakdown */}
                                             <div className="space-y-2 border-t landing-subdivider pt-3 text-sm">
@@ -987,8 +1585,8 @@ export default function ProductLandingPage() {
                                         <div className="pt-5">
                                             <button
                                                 type="submit"
-                                                disabled={isSubmitting}
-                                                className="bg-primary hover:bg-dark-primary disabled:bg-primary/50 text-white w-full rounded-lg py-3.5 px-4 font-bold text-base uppercase tracking-wider transition-all shadow hover:shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                                                disabled={isSubmitting || selectedItems.length === 0}
+                                                className="bg-primary hover:bg-dark-primary disabled:bg-primary/50 text-white w-full rounded-lg py-3.5 px-4 font-bold text-base uppercase tracking-wider transition-all shadow hover:shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                                             >
                                                 {isSubmitting ? (
                                                     <span>অর্ডার প্রসেস হচ্ছে...</span>
@@ -1037,8 +1635,8 @@ export default function ProductLandingPage() {
 
                         <div className="catalog-card p-5 break-words">
                             {activeTab === 'description' && (
-                                <div className="text-gray leading-7 whitespace-pre-line text-sm md:text-base">
-                                    {product.description || 'No description available for this product.'}
+                                <div className="text-gray text-sm md:text-base">
+                                    <ProductDescription description={product.description} />
                                 </div>
                             )}
 
@@ -1062,13 +1660,9 @@ export default function ProductLandingPage() {
                                                     <td className="py-2.5 text-gray">{product.category.name}</td>
                                                 </tr>
                                             )}
-                                            <tr className="border-b border-light-white">
+                                            <tr>
                                                 <td className="py-2.5 font-medium text-dark">Availability</td>
                                                 <td className="py-2.5 text-gray">{product.inStock ? 'In Stock' : 'Out of Stock'}</td>
-                                            </tr>
-                                            <tr>
-                                                <td className="py-2.5 font-medium text-dark">Warranty</td>
-                                                <td className="py-2.5 text-gray">1 Month Local Seller Warranty</td>
                                             </tr>
                                         </tbody>
                                     </table>
@@ -1098,31 +1692,33 @@ export default function ProductLandingPage() {
                         </div>
                     </section>
 
-            </section>
+            </div>
 
             {/* Mobile Sticky Order Bar */}
-            <div
-                style={{ bottom: '64px', zIndex: 35 }}
-                className="md:hidden fixed left-0 right-0 bg-white border-t border-slate-200 px-4 py-2 shadow-lg flex items-center justify-between gap-3"
-            >
-                <div className="flex items-center gap-2.5 min-w-0 flex-1 overflow-hidden">
+            <div className="lp-sticky-bar">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1, overflow: 'hidden' }}>
                     <img
                         src={gallery[activeImage] || PLACEHOLDER_IMAGE}
                         alt=""
-                        className="w-10 h-10 object-cover rounded border border-slate-200 shrink-0"
+                        style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '8px', border: '1px solid #e2e8f0', flexShrink: 0 }}
                     />
-                    <div className="min-w-0 flex-1 overflow-hidden">
-                        <div className="text-xs font-semibold text-dark truncate">{product.name}</div>
-                        <div className="text-sm font-bold text-primary">৳ {effectivePrice}</div>
+                    <div style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
+                        <div style={{ fontSize: '12px', fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {product.name}
+                        </div>
+                        <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--color-primary, #045e40)' }}>
+                            {totalQuantity > 0 ? `৳${subtotal} (${totalQuantity} পিস)` : `৳${effectivePrice}`}
+                        </div>
                     </div>
                 </div>
 
                 <button
                     type="button"
                     onClick={scrollToOrderForm}
-                    className="bg-primary hover:bg-dark-primary text-white text-xs font-bold px-3.5 py-2 rounded-md uppercase tracking-wider shrink-0 shadow whitespace-nowrap"
+                    className="lp-cta-btn"
+                    style={{ padding: '9px 16px', fontSize: '13px', borderRadius: '10px', flexShrink: 0 }}
                 >
-                    ⚡ অর্ডার করুন
+                    অর্ডার করুন
                 </button>
             </div>
         </main>
