@@ -8,13 +8,14 @@ import { useParams, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { useFloatingCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
-import { catalogApi, recommendationApi, reviewApi, wishlistApi, PLACEHOLDER_IMAGE } from '@/lib/api';
+import { catalogApi, cartApi, recommendationApi, reviewApi, wishlistApi, rememberVariantImage, PLACEHOLDER_IMAGE } from '@/lib/api';
 import { toProductView, selectableVariants, variantOptionAxes, VariantView, FlattenedProductView } from '@/lib/productView';
 import { getRecentlyViewed, recordRecentlyViewed } from '@/lib/recentlyViewed';
 import { getProductRelativeUrl, getCategoryRelativeUrl } from '@/utils/urlHelper';
 import { ProductCard } from '@/components/Home/Products/ProductRow';
 import QuickView from '@/components/QuickView';
 import ZoomableProductImage from '@/components/Product/ZoomableProductImage';
+import ProductDescription from '@/components/Product/ProductDescription';
 import useQuickView from '@/hooks/useQuickView';
 import FacebookIconMD from '@/components/Icons/FacebookIconMD';
 import WhatsappIconMD from '@/components/Icons/WhatsappIconMD';
@@ -78,12 +79,13 @@ const Product = () => {
     const productId = params?.productId;
     const slug = params?.slug;
     const router = useRouter();
-    const { addToCart, cartItems, increaseQty, decreaseQty } = useFloatingCart();
+    const { addToCart, cartItems, increaseQty, decreaseQty, fetchCart } = useFloatingCart();
     const { isAuthenticated } = useAuth();
 
     const [quantity, setQuantity] = useState<number>(1);
     const [activeImage, setActiveImage] = useState<number>(0);
     const [selection, setSelection] = useState<Record<string, string | number>>({});
+    const [selectedColors, setSelectedColors] = useState<string[]>([]);
     const [activeTab, setActiveTab] = useState<string>('description');
     const [isAdding, setIsAdding] = useState<boolean>(false);
     const [inWishlist, setInWishlist] = useState<boolean>(false);
@@ -150,6 +152,8 @@ const Product = () => {
         }
 
         setSelection(initial);
+        const colorKey = Object.keys(initial).find((k) => k.toLowerCase() === 'color' || k.toLowerCase() === 'colour');
+        setSelectedColors(colorKey && initial[colorKey] ? [String(initial[colorKey])] : []);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [product?.id, axes.length]);
 
@@ -245,31 +249,104 @@ const Product = () => {
         }
     }, [cartLine, selectedVariant?.stockQuantity, increaseQty, decreaseQty]);
 
+    const colorAxis = useMemo(
+        () => axes.find((a) => a.name.toLowerCase() === 'color' || a.name.toLowerCase() === 'colour') ?? null,
+        [axes]
+    );
+
+    const selectedVariantsToAdd = useMemo<VariantView[]>(() => {
+        if (variants.length === 0) {
+            return product?.defaultVariant ? [product.defaultVariant] : [];
+        }
+        if (!colorAxis) {
+            return selectedVariant ? [selectedVariant] : [];
+        }
+        if (selectedColors.length === 0) return [];
+
+        const otherEntries = Object.entries(selection).filter(
+            ([k]) => k.toLowerCase() !== 'color' && k.toLowerCase() !== 'colour'
+        );
+
+        const resolved: VariantView[] = [];
+        for (const colorVal of selectedColors) {
+            const match = variants.find((variant) => {
+                const vColor = getVariantAttributeValue(variant, colorAxis.name);
+                if (!vColor || vColor.toLowerCase() !== colorVal.toLowerCase()) return false;
+                return otherEntries.every(([axis, chosen]) => {
+                    const vVal = getVariantAttributeValue(variant, axis);
+                    return vVal !== null && vVal.toLowerCase() === String(chosen).toLowerCase();
+                });
+            });
+            if (match && (match.purchasable || match.inStock)) {
+                resolved.push(match);
+            }
+        }
+        return resolved;
+    }, [variants, product?.defaultVariant, colorAxis, selectedVariant, selectedColors, selection]);
+
+    const handleToggleColor = useCallback((axisName: string, colorLabel: string) => {
+        const lower = colorLabel.toLowerCase();
+        setSelectedColors((prev) => {
+            const exists = prev.some((c) => c.toLowerCase() === lower);
+            if (exists) {
+                return prev.filter((c) => c.toLowerCase() !== lower);
+            }
+            return [...prev, colorLabel];
+        });
+        handleSelect(axisName, colorLabel);
+    }, [handleSelect]);
+
     const handleAddToCart = useCallback(async (thenCheckout = false) => {
-        const targetVariant = selectedVariant || product?.defaultVariant || variants[0];
-        if (!targetVariant?.purchasable && !targetVariant?.inStock) {
-            toast.error('This option is currently unavailable.');
+        const targets = selectedVariantsToAdd;
+        if (targets.length === 0) {
+            toast.error(colorAxis && selectedColors.length === 0
+                ? 'Please select at least one color.'
+                : 'This option is currently unavailable.');
             return;
         }
 
         setIsAdding(true);
 
         try {
-            if (thenCheckout && cartLine) {
-                router.push('/checkout');
+            const productGallery = product?.gallery?.length ? product.gallery : [PLACEHOLDER_IMAGE];
+            const resolveColorImage = (variant: VariantView): string | null => {
+                if (variant.image) return variant.image;
+                if (colorAxis) {
+                    const vColor = getVariantAttributeValue(variant, colorAxis.name);
+                    const colorIdx = colorAxis.values.findIndex(
+                        (v) => String(v.label).toLowerCase() === String(vColor ?? '').toLowerCase()
+                    );
+                    if (colorIdx >= 0 && productGallery.length > 1 && colorIdx < productGallery.length) {
+                        return productGallery[colorIdx];
+                    }
+                }
+                return product?.image || productGallery[0] || null;
+            };
+
+            if (targets.length === 1 && !thenCheckout) {
+                const qtyToAdd = cartLine ? 1 : quantity;
+                rememberVariantImage(targets[0].id, resolveColorImage(targets[0]));
+                await addToCart(targets[0].id, qtyToAdd, product?.name);
                 return;
             }
 
-            const qtyToAdd = cartLine ? 1 : quantity;
-            await addToCart(targetVariant.id, qtyToAdd, product?.name);
+            for (const target of targets) {
+                await cartApi.addItem(target.id, quantity, resolveColorImage(target));
+            }
+            await fetchCart();
+
+            const totalAdded = targets.length * quantity;
+            toast.success(`Added ${totalAdded} item${totalAdded > 1 ? 's' : ''} of "${product?.name}" to cart`);
 
             if (thenCheckout) {
                 router.push('/checkout');
             }
+        } catch (err: any) {
+            toast.error(err?.message || 'Failed to add to cart');
         } finally {
             setIsAdding(false);
         }
-    }, [addToCart, selectedVariant, product?.defaultVariant, variants, quantity, cartLine, router, product?.name]);
+    }, [selectedVariantsToAdd, colorAxis, selectedColors.length, cartLine, quantity, addToCart, fetchCart, product?.name, router]);
 
     const handleWishlist = useCallback(async () => {
         if (!isAuthenticated) {
@@ -477,18 +554,25 @@ const Product = () => {
                                 const isColor = axis.name.toLowerCase() === 'color' || axis.name.toLowerCase() === 'colour';
 
                                 return (
-                                    <div key={axis.name} className="mt-4">
-                                        <h3 className="text-dark font-medium text-sm mb-1.5 capitalize">
-                                            {axis.name} : <span className="font-semibold text-primary">{selection[axis.name]}</span>
+                                    <div key={axis.name} style={{ marginTop: '16px' }}>
+                                        <h3 className="text-dark font-medium text-sm capitalize" style={{ marginBottom: '10px' }}>
+                                            {axis.name} :{' '}
+                                            <span className="font-semibold text-primary">
+                                                {isColor
+                                                    ? (selectedColors.length > 0 ? selectedColors.join(', ') : 'None')
+                                                    : selection[axis.name]}
+                                            </span>
                                         </h3>
                                         <div className="flex flex-wrap gap-2.5">
                                             {axis.values.map((option) => {
-                                                const isSelected = String(selection[axis.name] ?? '').toLowerCase() === String(option.label).toLowerCase();
+                                                const isSelected = isColor
+                                                    ? selectedColors.some((c) => c.toLowerCase() === String(option.label).toLowerCase())
+                                                    : String(selection[axis.name] ?? '').toLowerCase() === String(option.label).toLowerCase();
 
                                                 const available = variants.some((variant) => {
                                                     const vVal = getVariantAttributeValue(variant, axis.name);
                                                     if (vVal === null || vVal.toLowerCase() !== String(option.label).toLowerCase()) return false;
-                                                    if (isSelected) return true;
+                                                    if (isSelected || isColor) return variant.inStock || variant.purchasable;
 
                                                     return Object.entries(selection).every(([name, chosen]) => {
                                                         if (name.toLowerCase() === axis.name.toLowerCase()) return true;
@@ -505,13 +589,36 @@ const Product = () => {
                                                             disabled={!available}
                                                             onClick={() => handleSelect(axis.name, option.label)}
                                                             aria-label={`select-size-${option.label}`}
-                                                            className={`h-9 min-w-[48px] rounded-md px-3 text-sm font-semibold uppercase transition-all cursor-pointer ${
-                                                                isSelected
-                                                                    ? 'bg-primary border-2 border-primary text-white shadow-sm'
+                                                            style={{
+                                                                height: '36px',
+                                                                minWidth: '48px',
+                                                                padding: '0 14px',
+                                                                borderRadius: '8px',
+                                                                fontSize: '13px',
+                                                                fontWeight: 600,
+                                                                textTransform: 'uppercase',
+                                                                border: isSelected
+                                                                    ? '1px solid var(--color-primary, #045e40)'
                                                                     : available
-                                                                        ? 'border-2 border-slate-300 text-slate-700 hover:border-primary hover:text-primary hover:bg-primary/5'
-                                                                        : 'border-2 border-light-ash text-light-ash cursor-not-allowed line-through'
-                                                            }`}
+                                                                        ? '1px solid #cbd5e1'
+                                                                        : '1px solid #e2e8f0',
+                                                                backgroundColor: isSelected
+                                                                    ? 'var(--color-primary, #045e40)'
+                                                                    : available
+                                                                        ? '#ffffff'
+                                                                        : '#f8fafc',
+                                                                color: isSelected
+                                                                    ? '#ffffff'
+                                                                    : available
+                                                                        ? '#334155'
+                                                                        : '#94a3b8',
+                                                                boxShadow: isSelected
+                                                                    ? '0 2px 6px -1px color-mix(in srgb, var(--color-primary, #045e40) 35%, transparent)'
+                                                                    : 'none',
+                                                                textDecoration: !available ? 'line-through' : 'none',
+                                                                cursor: available ? 'pointer' : 'not-allowed',
+                                                                transition: 'all 0.15s ease',
+                                                            }}
                                                         >
                                                             {option.label}
                                                         </button>
@@ -535,8 +642,8 @@ const Product = () => {
 
                                                     if (colorImg) {
                                                         const handleColorClick = () => {
-                                                            if (!isClickable) return;
-                                                            handleSelect(axis.name, option.label);
+                                                            if (!available) return;
+                                                            handleToggleColor(axis.name, String(option.label));
                                                             const galleryIdx = gallery.findIndex((g) => g === colorImg);
                                                             if (galleryIdx >= 0) {
                                                                 setActiveImage(galleryIdx);
@@ -554,16 +661,23 @@ const Product = () => {
                                                                 aria-label={`select-color-${option.label}`}
                                                                 title={String(option.label)}
                                                                 style={{
-                                                                    width: '60px',
-                                                                    height: '60px',
-                                                                    borderBottom: isSelected
-                                                                        ? '2px solid var(--color-primary, #1F5DA0)'
-                                                                        : undefined,
-                                                                    cursor: isClickable ? 'pointer' : 'default',
+                                                                    position: 'relative',
+                                                                    width: '72px',
+                                                                    height: '72px',
+                                                                    borderRadius: '10px',
+                                                                    overflow: 'hidden',
+                                                                    backgroundColor: '#ffffff',
+                                                                    border: isSelected
+                                                                        ? '2px solid var(--color-primary, #045e40)'
+                                                                        : '1px solid #cbd5e1',
+                                                                    boxShadow: isSelected
+                                                                        ? '0 0 0 3px color-mix(in srgb, var(--color-primary, #045e40) 20%, transparent)'
+                                                                        : 'none',
+                                                                    opacity: !available ? 0.4 : isSelected ? 1 : 0.72,
+                                                                    cursor: available ? 'pointer' : 'not-allowed',
+                                                                    transition: 'all 0.15s ease',
+                                                                    padding: 0,
                                                                 }}
-                                                                className={`overflow-hidden rounded-md border border-light-white transition-all bg-white ${
-                                                                    isSelected ? 'shadow-sm opacity-100' : 'opacity-75 hover:opacity-100'
-                                                                } ${!available ? 'opacity-40 cursor-not-allowed' : ''}`}
                                                             >
                                                                 <img
                                                                     src={colorImg}
@@ -571,6 +685,29 @@ const Product = () => {
                                                                     className="h-full w-full object-cover"
                                                                     onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_IMAGE; }}
                                                                 />
+                                                                {isSelected && (
+                                                                    <span
+                                                                        aria-hidden="true"
+                                                                        style={{
+                                                                            position: 'absolute',
+                                                                            top: '4px',
+                                                                            right: '4px',
+                                                                            width: '18px',
+                                                                            height: '18px',
+                                                                            borderRadius: '9999px',
+                                                                            backgroundColor: 'var(--color-primary, #045e40)',
+                                                                            color: '#ffffff',
+                                                                            display: 'flex',
+                                                                            alignItems: 'center',
+                                                                            justifyContent: 'center',
+                                                                            boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
+                                                                        }}
+                                                                    >
+                                                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
+                                                                            <path d="M5 13l4 4L19 7" />
+                                                                        </svg>
+                                                                    </span>
+                                                                )}
                                                             </button>
                                                         );
                                                     }
@@ -583,7 +720,7 @@ const Product = () => {
                                                             key={String(option.label)}
                                                             type="button"
                                                             disabled={!available}
-                                                            onClick={() => handleSelect(axis.name, option.label)}
+                                                            onClick={() => handleToggleColor(axis.name, String(option.label))}
                                                             aria-label={`select-color-${option.label}`}
                                                             className={`relative w-9 h-9 rounded-full transition-all flex items-center justify-center cursor-pointer shadow-xs ${
                                                                 isSelected
@@ -758,7 +895,7 @@ const Product = () => {
                                         className="bg-dark-ash hover:bg-gray disabled:bg-dark-ash/40 rounded-md p-2.5 text-white transition-colors uppercase tracking-wider text-sm font-semibold"
                                         aria-label="Add to Cart"
                                         onClick={() => handleAddToCart(false)}
-                                        disabled={!selectedVariant?.purchasable || isAdding}
+                                        disabled={selectedVariantsToAdd.length === 0 || isAdding}
                                     >
                                         {isAdding ? 'ADDING...' : 'ADD TO CART'}
                                     </button>
@@ -767,7 +904,7 @@ const Product = () => {
                                         className="bg-primary hover:bg-dark-primary disabled:bg-primary/40 rounded-md p-2.5 text-white uppercase transition-colors tracking-wider text-sm font-semibold"
                                         aria-label="Buy Now"
                                         onClick={() => handleAddToCart(true)}
-                                        disabled={!selectedVariant?.purchasable || isAdding}
+                                        disabled={selectedVariantsToAdd.length === 0 || isAdding}
                                     >
                                         {isAdding ? 'PROCESSING...' : 'BUY NOW'}
                                     </button>
@@ -851,8 +988,8 @@ const Product = () => {
 
                         <div className="catalog-card p-5 break-words">
                             {activeTab === 'description' && (
-                                <div className="text-gray leading-7 whitespace-pre-line text-sm md:text-base">
-                                    {product.description || 'No description available for this product.'}
+                                <div className="text-gray text-sm md:text-base">
+                                    <ProductDescription description={product.description} />
                                 </div>
                             )}
 
@@ -876,13 +1013,9 @@ const Product = () => {
                                                     <td className="py-2.5 text-gray">{product.category.name}</td>
                                                 </tr>
                                             )}
-                                            <tr className="border-b border-light-white">
+                                            <tr>
                                                 <td className="py-2.5 font-medium text-dark">Availability</td>
                                                 <td className="py-2.5 text-gray">{product.inStock ? 'In Stock' : 'Out of Stock'}</td>
-                                            </tr>
-                                            <tr>
-                                                <td className="py-2.5 font-medium text-dark">Warranty</td>
-                                                <td className="py-2.5 text-gray">1 Month Local Seller Warranty</td>
                                             </tr>
                                         </tbody>
                                     </table>

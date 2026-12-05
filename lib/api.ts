@@ -394,6 +394,32 @@ export function readCartToken(payload: any): string | null {
  * `id` stays the *cart item* id because that is what the quantity and removal
  * endpoints take — the product id would silently update the wrong line.
  */
+const VARIANT_IMAGE_STORAGE_KEY = 'kq_variant_images';
+
+export function rememberVariantImage(variantId: number | string, imageUrl?: string | null): void {
+    if (typeof window === 'undefined' || !variantId || !imageUrl) return;
+    try {
+        const raw = window.localStorage.getItem(VARIANT_IMAGE_STORAGE_KEY);
+        const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+        map[String(variantId)] = imageUrl;
+        window.localStorage.setItem(VARIANT_IMAGE_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+        // ignore storage errors
+    }
+}
+
+export function getRememberedVariantImage(variantId: number | string | null | undefined): string | null {
+    if (typeof window === 'undefined' || !variantId) return null;
+    try {
+        const raw = window.localStorage.getItem(VARIANT_IMAGE_STORAGE_KEY);
+        if (!raw) return null;
+        const map: Record<string, string> = JSON.parse(raw);
+        return map[String(variantId)] ?? null;
+    } catch {
+        return null;
+    }
+}
+
 export function normalizeCartLine(item: any): CartLine {
     const attributes = item.variant?.attributes ?? {};
 
@@ -404,6 +430,12 @@ export function normalizeCartLine(item: any): CartLine {
         .filter((value: any) => value !== null && value !== undefined && value !== '')
         .join(' / ');
 
+    const variantImage =
+        item.variant?.image_url ??
+        item.variant?.image ??
+        getRememberedVariantImage(item.product_variant_id) ??
+        item.image;
+
     return {
         id: item.id,
         variantId: item.product_variant_id,
@@ -412,7 +444,7 @@ export function normalizeCartLine(item: any): CartLine {
 
         name: item.product?.name ?? 'Unavailable product',
         slug: item.product?.slug ?? null,
-        image: resolveImage(item.image),
+        image: resolveImage(variantImage),
 
         variantName: item.variant?.name ?? null,
         sku: item.variant?.sku ?? null,
@@ -440,14 +472,17 @@ export function normalizeCartLine(item: any): CartLine {
 export const cartApi = {
     getCart: () => apiFetch('/cart'),
 
-    addItem: (variantId: number | string, quantity: number) => apiFetch('/cart/items', {
-        method: 'POST',
-        body: JSON.stringify({
-            product_variant_id: variantId,
-            variant_id: variantId,
-            quantity,
-        }),
-    }),
+    addItem: (variantId: number | string, quantity: number, imageUrl?: string | null) => {
+        if (imageUrl) rememberVariantImage(variantId, imageUrl);
+        return apiFetch('/cart/items', {
+            method: 'POST',
+            body: JSON.stringify({
+                product_variant_id: variantId,
+                variant_id: variantId,
+                quantity,
+            }),
+        });
+    },
 
     updateItem: (itemId: number | string, quantity: number) => apiFetch(`/cart/items/${itemId}`, {
         method: 'PATCH',
