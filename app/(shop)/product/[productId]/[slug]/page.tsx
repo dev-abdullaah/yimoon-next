@@ -1069,7 +1069,7 @@ const Product = () => {
 
                 {/* Right Sidebar - Most Recently Viewed or You May Also Like (Col 5 on 2xl) */}
                 {sidebarProduct && (
-                    <div className="col-span-full grid grid-cols-2 gap-6 2xl:col-span-1">
+                    <div className="col-span-full grid grid-cols-1 md:grid-cols-2 gap-6 2xl:col-span-1">
                         <section
                             aria-labelledby="sidebar-product-heading"
                             className="text-dark bg-slate-100 3xl:py-5 3xl:px-6 rounded-xl p-4 text-sm font-medium 2xl:col-span-2"
