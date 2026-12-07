@@ -31,6 +31,7 @@ export default function useQuickView(): UseQuickViewReturn {
     };
 
     const handleQuickViewOpen = (product: any): void => {
+        if (typeof window !== 'undefined' && window.innerWidth < 768) return;
         setSelectedProduct(product);
         setShowQuickView(true);
 

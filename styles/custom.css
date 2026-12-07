@@ -898,6 +898,12 @@ a.hp-card__media .hp-card__flag--stock {
     }
 }
 
+@media (max-width: 767px) {
+    .hp-card__quick {
+        display: none !important;
+    }
+}
+
 .hp-card__body {
     display: flex;
     flex-direction: column;
