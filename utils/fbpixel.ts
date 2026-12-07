@@ -8,6 +8,13 @@ declare global {
     }
 }
 
+export interface PixelItem {
+    id: string | number;
+    name?: string;
+    quantity?: number;
+    price?: number;
+}
+
 export const initFacebookPixel = (): void => {
     if (typeof window === 'undefined' || !FACEBOOK_PIXEL_ID) return;
 
@@ -38,9 +45,97 @@ export const initFacebookPixel = (): void => {
     }
 };
 
-// Track custom events
 export const fbTrack = (event: string, data: Record<string, any> = {}): void => {
-    if (typeof window !== 'undefined' && typeof window.fbq === 'function') {
+    if (typeof window !== 'undefined' && FACEBOOK_PIXEL_ID && typeof window.fbq === 'function') {
         window.fbq('track', event, data);
     }
+};
+
+function buildContents(items: PixelItem[]) {
+    return items.map((item) => ({
+        id: String(item.id),
+        quantity: Number(item.quantity) || 1,
+        item_price: Number(item.price) || 0,
+    }));
+}
+
+export const trackViewContent = (params: {
+    id: string | number;
+    name?: string;
+    price?: number;
+    category?: string;
+    currency?: string;
+}): void => {
+    const value = Number(params.price) || 0;
+    fbTrack('ViewContent', {
+        content_ids: [String(params.id)],
+        content_name: params.name,
+        content_category: params.category,
+        content_type: 'product',
+        contents: [{ id: String(params.id), quantity: 1, item_price: value }],
+        value,
+        currency: params.currency ?? 'BDT',
+    });
+};
+
+export const trackAddToCart = (params: {
+    items: PixelItem[];
+    name?: string;
+    value?: number;
+    currency?: string;
+}): void => {
+    const contents = buildContents(params.items);
+    const numItems = contents.reduce((sum, c) => sum + c.quantity, 0);
+    const computedValue =
+        params.value !== undefined
+            ? Number(params.value)
+            : contents.reduce((sum, c) => sum + c.item_price * c.quantity, 0);
+
+    fbTrack('AddToCart', {
+        content_ids: contents.map((c) => c.id),
+        content_name: params.name ?? params.items[0]?.name,
+        content_type: 'product',
+        contents,
+        num_items: numItems,
+        value: computedValue,
+        currency: params.currency ?? 'BDT',
+    });
+};
+
+export const trackInitiateCheckout = (params: {
+    items: PixelItem[];
+    value: number;
+    currency?: string;
+}): void => {
+    const contents = buildContents(params.items);
+    const numItems = contents.reduce((sum, c) => sum + c.quantity, 0);
+    fbTrack('InitiateCheckout', {
+        content_ids: contents.map((c) => c.id),
+        content_type: 'product',
+        contents,
+        num_items: numItems,
+        value: Number(params.value) || 0,
+        currency: params.currency ?? 'BDT',
+    });
+};
+
+export const trackPurchase = (params: {
+    items: PixelItem[];
+    value: number;
+    orderId?: string;
+    name?: string;
+    currency?: string;
+}): void => {
+    const contents = buildContents(params.items);
+    const numItems = contents.reduce((sum, c) => sum + c.quantity, 0);
+    fbTrack('Purchase', {
+        content_ids: contents.map((c) => c.id),
+        content_name: params.name,
+        content_type: 'product',
+        contents,
+        num_items: numItems,
+        value: Number(params.value) || 0,
+        order_id: params.orderId || undefined,
+        currency: params.currency ?? 'BDT',
+    });
 };

@@ -11,7 +11,7 @@ import { useAuth } from '@/context/AuthContext';
 import { catalogApi, cartApi, reviewApi, checkoutApi, PLACEHOLDER_IMAGE } from '@/lib/api';
 import { toProductView, selectableVariants, variantOptionAxes, VariantView } from '@/lib/productView';
 import { getProductRelativeUrl, getCategoryRelativeUrl } from '@/utils/urlHelper';
-import { fbTrack } from '@/utils/fbpixel';
+import { trackViewContent, trackAddToCart, trackInitiateCheckout, trackPurchase } from '@/utils/fbpixel';
 import ProductDescription from '@/components/Product/ProductDescription';
 
 /** Star row for a 0–5 rating. */
@@ -207,12 +207,11 @@ export default function ProductLandingPage() {
     // Track Facebook Pixel ViewContent event
     useEffect(() => {
         if (!product) return;
-        fbTrack('ViewContent', {
-            content_name: product.name,
-            content_ids: [String(product.id)],
-            content_type: 'product',
-            value: product.price,
-            currency: 'BDT',
+        trackViewContent({
+            id: product.id,
+            name: product.name,
+            price: product.price,
+            category: product.category?.name,
         });
     }, [product]);
 
@@ -486,14 +485,17 @@ export default function ProductLandingPage() {
         if (e) e.preventDefault();
         if (!hasTrackedCheckoutRef.current && product) {
             hasTrackedCheckoutRef.current = true;
-            fbTrack('InitiateCheckout', {
-                content_name: product.name,
-                content_ids: selectedItems.length > 0
-                    ? selectedItems.map((i) => String(i.variant.id))
-                    : [String(product.id)],
+            trackInitiateCheckout({
+                items:
+                    selectedItems.length > 0
+                        ? selectedItems.map((i) => ({
+                            id: i.variant.id,
+                            name: product.name,
+                            quantity: i.quantity,
+                            price: i.variant.price,
+                        }))
+                        : [{ id: product.id, name: product.name, quantity: 1, price: effectivePrice }],
                 value: grandTotal,
-                currency: 'BDT',
-                num_items: totalQuantity || 1,
             });
         }
         const el = document.getElementById('order-form');
@@ -559,6 +561,27 @@ export default function ProductLandingPage() {
                 await cartApi.addItem(item.variant.id, item.quantity);
             }
 
+            const pixelItems = selectedItems.map((i) => ({
+                id: i.variant.id,
+                name: product.name,
+                quantity: i.quantity,
+                price: i.variant.price,
+            }));
+
+            trackAddToCart({
+                items: pixelItems,
+                name: product.name,
+                value: subtotal,
+            });
+
+            if (!hasTrackedCheckoutRef.current) {
+                hasTrackedCheckoutRef.current = true;
+                trackInitiateCheckout({
+                    items: pixelItems,
+                    value: grandTotal,
+                });
+            }
+
             // Construct order attribution notes
             const utmParts = Object.entries(utmData)
                 .filter(([_, v]) => Boolean(v))
@@ -589,12 +612,16 @@ export default function ProductLandingPage() {
             toast.success('🎉 আপনার অর্ডারটি সফলভাবে সম্পন্ন হয়েছে!');
 
             // Track Meta Pixel Purchase event
-            fbTrack('Purchase', {
-                content_name: product.name,
-                content_ids: selectedItems.map((i) => String(i.variant.id)),
+            trackPurchase({
+                items: selectedItems.map((i) => ({
+                    id: i.variant.id,
+                    name: product.name,
+                    quantity: i.quantity,
+                    price: i.variant.price,
+                })),
+                name: product.name,
                 value: grandTotal,
-                currency: 'BDT',
-                num_items: totalQuantity,
+                orderId: String(orderData?.order_number || orderData?.id || ''),
             });
 
             // Scroll up to confirmation block smoothly

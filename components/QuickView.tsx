@@ -9,6 +9,7 @@ import { toProductView, selectableVariants, variantOptionAxes, VariantView, Flat
 import { cartApi, rememberVariantImage, PLACEHOLDER_IMAGE } from '@/lib/api';
 import { getProductUrl } from '@/utils/urlHelper';
 import { recordRecentlyViewed } from '@/lib/recentlyViewed';
+import { trackViewContent, trackAddToCart } from '@/utils/fbpixel';
 import CloseButtonIconLG from '@/components/Icons/CloseButtonIconLG';
 import ZoomableProductImage from '@/components/Product/ZoomableProductImage';
 import FacebookIconMD from '@/components/Icons/FacebookIconMD';
@@ -80,6 +81,12 @@ const QuickView: React.FC<QuickViewProps> = ({ product, onClose }) => {
         setActiveImage(0);
         if (view) {
             recordRecentlyViewed(view);
+            trackViewContent({
+                id: view.id,
+                name: view.name,
+                price: view.price,
+                category: view.category?.name,
+            });
             const initial: Record<string, string | number> = {};
             const baseVariant = view.defaultVariant ?? variants[0] ?? null;
             for (const axis of axes) {
@@ -183,6 +190,15 @@ const QuickView: React.FC<QuickViewProps> = ({ product, onClose }) => {
                     await cartApi.addItem(v.id, quantity, resolveVariantImage(v));
                 }
                 await fetchCart();
+                trackAddToCart({
+                    items: selectedVariantsToAdd.map((v) => ({
+                        id: v.id,
+                        name: view.name,
+                        quantity,
+                        price: v.price,
+                    })),
+                    name: view.name,
+                });
                 const totalAdded = selectedVariantsToAdd.length * quantity;
                 toast.success(`Added ${totalAdded} items of "${view.name}" to cart`);
             }
@@ -210,6 +226,15 @@ const QuickView: React.FC<QuickViewProps> = ({ product, onClose }) => {
                     await cartApi.addItem(v.id, quantity, resolveVariantImage(v));
                 }
                 await fetchCart();
+                trackAddToCart({
+                    items: selectedVariantsToAdd.map((v) => ({
+                        id: v.id,
+                        name: view.name,
+                        quantity,
+                        price: v.price,
+                    })),
+                    name: view.name,
+                });
             }
             onClose();
             router.push('/checkout');

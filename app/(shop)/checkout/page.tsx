@@ -16,7 +16,7 @@ import {
     clearGuestCartToken,
     PLACEHOLDER_IMAGE,
 } from '@/lib/api';
-import { fbTrack } from '@/utils/fbpixel';
+import { trackInitiateCheckout, trackPurchase } from '@/utils/fbpixel';
 import {
     validateName,
     sanitizeName,
@@ -258,12 +258,14 @@ export default function CheckoutPage() {
     useEffect(() => {
         if (!cartLoading && cartItems.length > 0 && !hasTrackedInitiateCheckoutRef.current) {
             hasTrackedInitiateCheckoutRef.current = true;
-            fbTrack('InitiateCheckout', {
-                content_ids: cartItems.map((item) => String(item.productId || item.variantId || item.id)),
-                content_type: 'product',
+            trackInitiateCheckout({
+                items: cartItems.map((item) => ({
+                    id: item.productId || item.variantId || item.id,
+                    name: item.name,
+                    quantity: Number(item.quantity) || 1,
+                    price: Number(item.unitPrice ?? item.price) || 0,
+                })),
                 value: subtotal,
-                currency: 'BDT',
-                num_items: cartItems.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0),
             });
         }
     }, [cartLoading, cartItems, subtotal]);
@@ -441,13 +443,15 @@ export default function CheckoutPage() {
                 address: address.trim(),
             });
 
-            fbTrack('Purchase', {
-                content_ids: cartItems.map((item) => String(item.productId || item.variantId || item.id)),
-                content_type: 'product',
+            trackPurchase({
+                items: cartItems.map((item) => ({
+                    id: item.productId || item.variantId || item.id,
+                    name: item.name,
+                    quantity: Number(item.quantity) || 1,
+                    price: Number(item.unitPrice ?? item.price) || 0,
+                })),
                 value: Number(order?.totals?.total ?? totalPayable),
-                currency: 'BDT',
-                order_id: String(order?.order_number || order?.id || ''),
-                num_items: cartItems.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0),
+                orderId: String(order?.order_number || order?.id || ''),
             });
 
             toast.success('আপনার অর্ডারটি সফলভাবে সম্পন্ন হয়েছে!');

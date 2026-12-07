@@ -4,6 +4,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from 'react';
 import { toast } from 'react-hot-toast';
 import { cartApi, getProductImageUrl, formatCurrency, normalizeCartLine, getAuthToken, clearGuestCartToken } from '@/lib/api';
+import { trackAddToCart } from '@/utils/fbpixel';
 import { useAuth } from '@/context/AuthContext';
 import { CartState, CartLine, CartSummary, FloatingCartContextType } from '@/types/cart';
 
@@ -97,6 +98,25 @@ export function CartProviderComponent({ children }: { children: ReactNode }) {
 
             setCart(cartData ?? null);
             setIssues(cartData?.issues ?? []);
+
+            const addedLine = Array.isArray(cartData?.items)
+                ? cartData.items.find(
+                    (item: any) => (item.product_variant_id ?? item.variant_id ?? item.variant?.id) === variantId
+                )
+                : null;
+            const unitPrice = Number(addedLine?.unit_price ?? addedLine?.price ?? 0);
+            trackAddToCart({
+                items: [
+                    {
+                        id: variantId,
+                        name: productName || addedLine?.product?.name || addedLine?.name || undefined,
+                        quantity,
+                        price: unitPrice,
+                    },
+                ],
+                name: productName || addedLine?.product?.name || addedLine?.name || undefined,
+                value: unitPrice * quantity,
+            });
 
             const message = productName ? `"${productName}" added to cart` : 'Added to cart';
             toast.success(message);

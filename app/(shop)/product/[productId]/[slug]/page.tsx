@@ -12,6 +12,7 @@ import { catalogApi, cartApi, recommendationApi, reviewApi, wishlistApi, remembe
 import { toProductView, selectableVariants, variantOptionAxes, VariantView, FlattenedProductView } from '@/lib/productView';
 import { getRecentlyViewed, recordRecentlyViewed } from '@/lib/recentlyViewed';
 import { getProductRelativeUrl, getCategoryRelativeUrl } from '@/utils/urlHelper';
+import { trackViewContent, trackAddToCart } from '@/utils/fbpixel';
 import { ProductCard } from '@/components/Home/Products/ProductRow';
 import QuickView from '@/components/QuickView';
 import ZoomableProductImage from '@/components/Product/ZoomableProductImage';
@@ -118,6 +119,16 @@ const Product = () => {
             router.replace(getProductRelativeUrl(product));
         }
     }, [product, productId, slug, router]);
+
+    useEffect(() => {
+        if (!product) return;
+        trackViewContent({
+            id: product.id,
+            name: product.name,
+            price: product.price,
+            category: product.category?.name,
+        });
+    }, [product?.id]);
 
     const variants = useMemo(() => selectableVariants(product), [product]);
     const axes = useMemo(() => variantOptionAxes(product), [product]);
@@ -334,6 +345,16 @@ const Product = () => {
                 await cartApi.addItem(target.id, quantity, resolveColorImage(target));
             }
             await fetchCart();
+
+            trackAddToCart({
+                items: targets.map((t) => ({
+                    id: t.id,
+                    name: product?.name,
+                    quantity,
+                    price: t.price,
+                })),
+                name: product?.name,
+            });
 
             const totalAdded = targets.length * quantity;
             toast.success(`Added ${totalAdded} item${totalAdded > 1 ? 's' : ''} of "${product?.name}" to cart`);

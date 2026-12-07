@@ -87,7 +87,9 @@ function CatalogContent() {
     const [minPriceDraft, setMinPriceDraft] = useState(minPrice);
     const [maxPriceDraft, setMaxPriceDraft] = useState(maxPrice);
 
-    useEffect(() => setSearchDraft(query), [query]);
+    useEffect(() => {
+        setSearchDraft(query);
+    }, [query]);
     useEffect(() => setMinPriceDraft(minPrice), [minPrice]);
     useEffect(() => setMaxPriceDraft(maxPrice), [maxPrice]);
 
